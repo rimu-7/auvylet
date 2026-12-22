@@ -24,10 +24,10 @@ final class UpdateEngineTests {
 
     private func releaseJSON(tag: String, prerelease: Bool = false, assets: [String] = ["FluxBar.zip", "FluxBar.zip.sha256", "FluxBar.dmg"]) -> Data {
         let assetJSON = assets.map {
-            #"{"name":"\#($0)","size":5000000,"browser_download_url":"https://github.com/rimu-7/fluxbar/releases/download/\#(tag)/\#($0)"}"#
+            #"{"name":"\#($0)","size":5000000,"browser_download_url":"https://github.com/rimu-7/auvylet/releases/download/\#(tag)/\#($0)"}"#
         }.joined(separator: ",")
         let json = #"""
-        {"tag_name":"\#(tag)","name":"FluxBar","body":"## What's Changed\n* Fix battery limit","html_url":"https://github.com/rimu-7/fluxbar/releases/tag/\#(tag)",
+        {"tag_name":"\#(tag)","name":"FluxBar","body":"## What's Changed\n* Fix battery limit","html_url":"https://github.com/rimu-7/auvylet/releases/tag/\#(tag)",
          "published_at":"2026-10-28T14:27:26Z","draft":false,"prerelease":\#(prerelease),"assets":[\#(assetJSON)],"extra_field":123}
         """#
         return Data(json.utf8)

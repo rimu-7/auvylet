@@ -5,19 +5,19 @@ New to the project? Look for issues labeled **good first issue**.
 
 ## Reporting bugs and ideas
 
-Open an [issue](https://github.com/rimu-7/fluxbar/issues/new/choose) and pick a template.
+Open an [issue](https://github.com/rimu-7/auvylet/issues/new/choose) and pick a template.
 For battery problems, include the setup/status message shown near the top of the Battery tab.
 
 Found a security problem (for example in the root battery helper)? Please don't open a public issue.
-Use GitHub's [private vulnerability reporting](https://github.com/rimu-7/fluxbar/security/advisories/new) instead.
+Use GitHub's [private vulnerability reporting](https://github.com/rimu-7/auvylet/security/advisories/new) instead.
 
 ## Setting up
 
 The app targets macOS 13+. CI tests on macOS 26 Apple Silicon and verifies universal packages on macOS 15 Intel. Both use Xcode 26.3. Run the Swift Testing suite with Swift 6+ (Xcode 16+ or current Command Line Tools); the bundled test runtime may require macOS 14 or newer.
 
 ```bash
-git clone https://github.com/rimu-7/fluxbar.git
-cd fluxbar
+git clone https://github.com/rimu-7/auvylet.git
+cd auvylet
 make build    # debug build
 make test     # run the discovered Swift Testing suite
 make dev      # launch a local signed debug .app with Control Center

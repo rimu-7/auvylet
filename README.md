@@ -11,9 +11,9 @@
 Media controls, encrypted clipboard history, live transfer rings, notes, timers, calendar agenda, and battery limits inside the notch, with only network speed in your menu bar.
 
 <p>
-  <a href="https://github.com/rimu-7/fluxbar/releases/latest"><img src="https://img.shields.io/github/v/release/rimu-7/fluxbar?style=flat-square&sort=semver&label=release&color=38ebc0&labelColor=11151d" alt="Release"></a>
-  <a href="https://github.com/rimu-7/fluxbar/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/rimu-7/fluxbar/ci.yml?style=flat-square&label=CI&labelColor=11151d" alt="CI"></a>
-  <a href="https://github.com/rimu-7/fluxbar/actions/workflows/extensions.yml"><img src="https://img.shields.io/github/actions/workflow/status/rimu-7/fluxbar/extensions.yml?style=flat-square&label=extensions&labelColor=11151d" alt="Extensions"></a>
+  <a href="https://github.com/rimu-7/auvylet/releases/latest"><img src="https://img.shields.io/github/v/release/rimu-7/auvylet?style=flat-square&sort=semver&label=release&color=38ebc0&labelColor=11151d" alt="Release"></a>
+  <a href="https://github.com/rimu-7/auvylet/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/rimu-7/auvylet/ci.yml?style=flat-square&label=CI&labelColor=11151d" alt="CI"></a>
+  <a href="https://github.com/rimu-7/auvylet/actions/workflows/extensions.yml"><img src="https://img.shields.io/github/actions/workflow/status/rimu-7/auvylet/extensions.yml?style=flat-square&label=extensions&labelColor=11151d" alt="Extensions"></a>
   <img src="https://img.shields.io/badge/macOS-13%2B-11151d?style=flat-square&labelColor=11151d" alt="macOS 13+">
   <img src="https://img.shields.io/badge/Silicon_%26_Intel-supported-38ebc0?style=flat-square&labelColor=11151d" alt="Apple Silicon and Intel">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-3dccfa.svg?style=flat-square&labelColor=11151d" alt="MIT License"></a>
@@ -21,7 +21,7 @@ Media controls, encrypted clipboard history, live transfer rings, notes, timers,
 
 <p>
   <a href="#install">Install</a> ·
-  <a href="https://github.com/rimu-7/fluxbar/releases/latest">GitHub Releases</a> ·
+  <a href="https://github.com/rimu-7/auvylet/releases/latest">GitHub Releases</a> ·
   <a href="setup/README.md">Browser Setup</a> ·
   <a href="#features">Features</a> ·
   <a href="#shortcuts">Shortcuts</a> ·
@@ -53,7 +53,7 @@ Media controls, encrypted clipboard history, live transfer rings, notes, timers,
 
 Requires macOS 13 Ventura or later (Apple Silicon and Intel).
 
-Download **Auvylet** from the **Auvylet website** or **[GitHub Releases](https://github.com/rimu-7/fluxbar/releases/latest)** (`Auvylet.dmg`, `Auvylet.zip`, and browser extension packages).
+Download **Auvylet** from the **Auvylet website** or **[GitHub Releases](https://github.com/rimu-7/auvylet/releases/latest)** (`Auvylet.dmg`, `Auvylet.zip`, and browser extension packages).
 
 1. Open **Auvylet.dmg**, drag **Auvylet.app** into **Applications**, and eject the disk image.
 2. Launch **Auvylet** from Applications.

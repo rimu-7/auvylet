@@ -22,4 +22,4 @@ Open Anyway for Auvylet. Developer ID notarized releases do not require this ste
 Before removing Auvylet, disable the charge limit and remove the battery helper from
 Battery. Disable Launch at Login, quit Auvylet and move the app to Trash.
 
-Help and releases: https://github.com/rimu-7/fluxbar/releases
+Help and releases: https://github.com/rimu-7/auvylet/releases

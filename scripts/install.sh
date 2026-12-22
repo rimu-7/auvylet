@@ -1,7 +1,7 @@
 #!/bin/bash
 # Auvylet installer
 #
-#   curl -fsSL https://raw.githubusercontent.com/rimu-7/fluxbar/main/scripts/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/rimu-7/auvylet/main/scripts/install.sh | bash
 #
 # Options (pass after `bash -s --`):
 #   --version X.Y.Z   install a specific release (default: latest)
@@ -14,7 +14,7 @@
 # Environment: FLUXBAR_REPO=owner/repo, FLUXBAR_ZIP=/local/FluxBar.zip (offline / testing)
 set -euo pipefail
 
-REPO="${FLUXBAR_REPO:-rimu-7/fluxbar}"
+REPO="${FLUXBAR_REPO:-rimu-7/auvylet}"
 VERSION="latest"
 APP_DIR=""
 BIN_DIR=""

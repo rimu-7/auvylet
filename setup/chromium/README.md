@@ -14,7 +14,7 @@ An unpacked copy of the extension is included directly in [`setup/chromium/exten
 
    <img src="2.jpeg" width="680" alt="Click Load unpacked">
 
-3. Select `setup/chromium/extension` (or unzip `auvylet-chromium-extension.zip` from [Releases](https://github.com/rimu-7/fluxbar/releases) and select that folder).
+3. Select `setup/chromium/extension` (or unzip `auvylet-chromium-extension.zip` from [Releases](https://github.com/rimu-7/auvylet/releases) and select that folder).
 
    <img src="3.jpeg" width="680" alt="Select the unpacked extension folder">
 

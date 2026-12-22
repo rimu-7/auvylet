@@ -4,7 +4,7 @@ Auvylet automatically registers its local native messaging host (`com.auvylet.me
 
 ## Load the Extension
 
-1. Download `auvylet-firefox-extension.zip` (or `.xpi`) from [Releases](https://github.com/rimu-7/fluxbar/releases) and unzip it, or use `Resources/BrowserMedia/firefox/` from a source checkout.
+1. Download `auvylet-firefox-extension.zip` (or `.xpi`) from [Releases](https://github.com/rimu-7/auvylet/releases) and unzip it, or use `Resources/BrowserMedia/firefox/` from a source checkout.
 2. Open [`about:debugging#/runtime/this-firefox`](about:debugging#/runtime/this-firefox) in Firefox or Zen.
 
    <img src="1.jpeg" width="680" alt="Open about:debugging#/runtime/this-firefox in Firefox">

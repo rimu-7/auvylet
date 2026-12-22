@@ -5,7 +5,7 @@ import Darwin
 
 // FluxBar's self-updater, without third-party dependencies.
 //
-//   1. check     GET api.github.com/repos/rimu-7/fluxbar/releases/latest and compare versions
+//   1. check     GET api.github.com/repos/rimu-7/auvylet/releases/latest and compare versions
 //   2. download  FluxBar.zip + FluxBar.zip.sha256 into a private temporary folder
 //   3. verify    SHA-256 checksum, bundle id, version and code signature of the new app
 //   4. install   a small shell script waits for FluxBar to quit, swaps the app bundle,
@@ -142,7 +142,7 @@ public enum UpdateError: LocalizedError, Equatable {
 // MARK: - Engine
 
 public enum UpdateEngine {
-    public static let repository = "rimu-7/fluxbar"
+    public static let repository = "rimu-7/auvylet"
     public static let zipAssetName = "Auvylet.zip"
     public static let checksumAssetName = "Auvylet.zip.sha256"
     public static var releasesPageURL: URL { URL(string: "https://github.com/\(repository)/releases/latest")! }
