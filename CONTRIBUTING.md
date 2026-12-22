@@ -13,7 +13,7 @@ Use GitHub's [private vulnerability reporting](https://github.com/rimu-7/auvylet
 
 ## Setting up
 
-The app targets macOS 13+. CI tests on macOS 26 Apple Silicon and verifies universal packages on macOS 15 Intel. Both use Xcode 26.3. Run the Swift Testing suite with Swift 6+ (Xcode 16+ or current Command Line Tools); the bundled test runtime may require macOS 14 or newer.
+The app targets macOS 13+. CI tests on Apple Silicon and verifies universal packages on Intel in parallel. Both runners use macOS 15 and Xcode 26.3. Run the Swift Testing suite with Swift 6+ (Xcode 16+ or current Command Line Tools); the bundled test runtime may require macOS 14 or newer.
 
 ```bash
 git clone https://github.com/rimu-7/auvylet.git
