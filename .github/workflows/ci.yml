@@ -15,6 +15,11 @@ on:
       - ".github/ISSUE_TEMPLATE/**"
       - ".github/pull_request_template.md"
   workflow_dispatch:
+    inputs:
+      apple_silicon:
+        description: Run the Swift suite on Apple Silicon
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,8 +30,8 @@ concurrency:
 
 jobs:
   test:
-    name: Build and test on Apple Silicon
-    runs-on: macos-15
+    name: Build and test
+    runs-on: ${{ inputs.apple_silicon && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 45
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
