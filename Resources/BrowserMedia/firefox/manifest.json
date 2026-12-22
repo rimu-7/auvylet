@@ -1,8 +1,9 @@
 {
   "manifest_version": 2,
   "name": "Auvylet Media Connection",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Share browser playback with Auvylet on this Mac and control it from the notch.",
+  "homepage_url": "https://github.com/rimu-7/fluxbar",
   "browser_specific_settings": {
     "gecko": {
       "id": "auvylet-media@auvylet.local",

@@ -1,4 +1,5 @@
 """Exercise publishing and installer safeguards without GitHub or disk mounts."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,10 +10,11 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-ASSETS = ["Auvylet.zip", "Auvylet.zip.sha256", "Auvylet.dmg", "Auvylet.dmg.sha256",
-          "FluxBar.zip", "FluxBar.zip.sha256", "FluxBar.dmg", "FluxBar.dmg.sha256"]
+ARCHIVES = ["Auvylet.zip", "Auvylet.dmg", "FluxBar.zip", "FluxBar.dmg",
+            "auvylet-chromium-extension.zip", "auvylet-firefox-extension.xpi", "auvylet-firefox-extension.zip"]
+ASSETS = [file for archive in ARCHIVES for file in (archive, archive + ".sha256")]
 GH_STUB = r'''#!/usr/bin/env python3
-import json, os, sys
+import hashlib, json, os, sys
 from pathlib import Path
 args = sys.argv[1:]
 with open(os.environ["GH_MOCK_LOG"], "a") as log:
@@ -24,9 +26,15 @@ if args[:2] == ["release", "view"]:
         if existing == "new": sys.exit(1)
         print("true" if existing == "draft" else "false")
     elif field == "assets":
-        names = ["Auvylet.zip", "Auvylet.zip.sha256", "Auvylet.dmg", "Auvylet.dmg.sha256",
-                 "FluxBar.zip", "FluxBar.zip.sha256", "FluxBar.dmg", "FluxBar.dmg.sha256"]
-        print("\n".join(name for name in names if name != os.environ.get("GH_MOCK_MISSING")))
+        assets = []
+        for path in (Path(__file__).parent.parent / "dist").iterdir():
+            if path.name == os.environ.get("GH_MOCK_MISSING"):
+                continue
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            if path.name == os.environ.get("GH_MOCK_CORRUPT"):
+                digest = "0" * 64
+            assets.append(dict(name=path.name, state="uploaded", digest="sha256:" + digest))
+        print(json.dumps({"assets": assets}))
 elif args[:2] == ["release", "upload"] and os.environ.get("GH_MOCK_UPLOAD_FAIL"):
     sys.exit(1)
 '''
@@ -39,10 +47,12 @@ class ReleaseScriptsTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         for directory in ["scripts", "Sources/ClipCore", "docs/releases", "dist", "bin"]:
             (self.root / directory).mkdir(parents=True, exist_ok=True)
-        for name in ["check-release.sh", "publish-release.sh"]:
+        for name in ["check-release.sh", "publish-release.sh", "verify-assets.py"]:
             shutil.copy2(ROOT / "scripts" / name, self.root / "scripts" / name)
-        for asset in ASSETS:
-            (self.root / "dist" / asset).write_text("test fixture")
+        for asset in ARCHIVES:
+            payload = ("fixture " + asset).encode()
+            (self.root / "dist" / asset).write_bytes(payload)
+            (self.root / "dist" / (asset + ".sha256")).write_text(f"{hashlib.sha256(payload).hexdigest()}  {asset}\n")
         gh = self.root / "bin/gh"
         gh.write_text(GH_STUB)
         gh.chmod(0o755)
@@ -53,6 +63,10 @@ class ReleaseScriptsTests(unittest.TestCase):
 
     def set_version(self, version):
         self.version = version
+        for directory in ["Resources/BrowserMedia/chromium", "Resources/BrowserMedia/firefox", "setup/chromium/extension"]:
+            path = self.root / directory
+            path.mkdir(parents=True, exist_ok=True)
+            (path / "manifest.json").write_text(json.dumps({"version": version.split("-")[0]}))
         (self.root / "Sources/ClipCore/AuvyletInfo.swift").write_text(f'public static let version = "{version}"\n')
         (self.root / f"docs/releases/v{version}.md").write_text(f"# Auvylet {version}\n\nRelease notes.\n")
 
@@ -66,7 +80,7 @@ class ReleaseScriptsTests(unittest.TestCase):
     def published(self):
         return any(call[:2] == ["release", "edit"] and "--draft=false" in call for call in self.calls())
 
-    def test_new_release_stays_draft_until_all_eight_assets_are_uploaded(self):
+    def test_new_release_stays_draft_until_all_public_assets_are_verified(self):
         result = self.run_publish()
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.calls()
@@ -104,10 +118,36 @@ class ReleaseScriptsTests(unittest.TestCase):
         for asset in ASSETS:
             with self.subTest(asset=asset):
                 path = self.root / "dist" / asset
+                original = path.read_bytes()
                 path.unlink()
                 self.assertNotEqual(self.run_publish().returncode, 0)
                 self.assertEqual(self.calls(), [])
-                path.write_text("test fixture")
+                path.write_bytes(original)
+
+    def test_local_checksum_mismatch_prevents_github_calls(self):
+        (self.root / "dist/Auvylet.dmg").write_bytes(b"stale")
+        self.assertNotEqual(self.run_publish().returncode, 0)
+        self.assertEqual(self.calls(), [])
+
+    def test_corrupt_remote_asset_stays_draft(self):
+        self.environment["GH_MOCK_CORRUPT"] = "auvylet-chromium-extension.zip"
+        self.assertNotEqual(self.run_publish().returncode, 0)
+        self.assertFalse(self.published())
+
+    def test_unexpected_draft_asset_is_rejected(self):
+        (self.root / "dist/old.zip").write_bytes(b"old")
+        self.assertNotEqual(self.run_publish().returncode, 0)
+        self.assertFalse(self.published())
+
+    def test_stale_browser_version_prevents_github_calls(self):
+        (self.root / "setup/chromium/extension/manifest.json").write_text('{"version":"1.9.9"}')
+        self.assertNotEqual(self.run_publish().returncode, 0)
+        self.assertEqual(self.calls(), [])
+
+    def test_inexact_heading_is_rejected(self):
+        (self.root / "docs/releases/v2.0.0.md").write_text("# Auvylet 2x0x0\n")
+        self.assertNotEqual(self.run_publish().returncode, 0)
+        self.assertEqual(self.calls(), [])
 
     def test_legacy_fluxbar_release_notes_remain_accepted(self):
         (self.root / "docs/releases/v2.0.0.md").write_text("# FluxBar 2.0.0\n\nLegacy release notes.\n")

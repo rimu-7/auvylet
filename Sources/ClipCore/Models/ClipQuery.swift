@@ -56,8 +56,10 @@ public enum ClipFormatting {
         let formatter = RelativeDateTimeFormatter(); formatter.unitsStyle = .abbreviated; return formatter
     }()
     public static func relativeTime(_ date: Date) -> String {
+        let now = Date()
+        if abs(date.timeIntervalSince(now)) < 60 { return "Just now" }
         lock.lock(); defer { lock.unlock() }
-        return relative.localizedString(for: date, relativeTo: Date())
+        return relative.localizedString(for: date, relativeTo: now)
     }
     private static let byteFormatter: ByteCountFormatter = {
         let formatter = ByteCountFormatter()

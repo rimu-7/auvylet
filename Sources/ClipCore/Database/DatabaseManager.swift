@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import CryptoKit
 
 public struct DatabaseStats: Sendable, Equatable {
     public let totalClips: Int
@@ -22,12 +23,23 @@ public final class DatabaseManager: @unchecked Sendable {
         do {
             return try DatabaseManager()
         } catch {
-            fatalError("Failed to initialize DatabaseManager: \(error)")
+            // Keep other modules usable. Never switch to recording into an empty history.
+            let message = "Clipboard history is unavailable. Unlock your Keychain, close other clipboard clients and restart Auvylet."
+            return try! DatabaseManager(inMemory: true, startupError: message)
         }
     }()
 
     public let dbWriter: any DatabaseWriter
     public let dbPath: String?
+    public let startupError: String?
+    private let protection: ClipProtection
+    let searchIndex: ClipSearch
+    let ownsMediaFolders: Bool
+
+    public static func available() throws -> DatabaseManager {
+        if let error = shared.startupError { throw DatabaseError(message: error) }
+        return shared
+    }
 
     public static var defaultDatabaseURL: URL {
         let fileManager = FileManager.default
@@ -39,14 +51,41 @@ public final class DatabaseManager: @unchecked Sendable {
         return directoryURL.appendingPathComponent("clips.db")
     }
 
-    public init(databaseURL: URL? = nil) throws {
-        let url = databaseURL ?? Self.defaultDatabaseURL
-        self.dbPath = url.path
+    public convenience init(databaseURL: URL? = nil) throws {
+        try self.init(databaseURL: databaseURL, encryption: .shared)
+    }
 
+    init(databaseURL: URL?, encryption: ClipEncryptionManager) throws {
+        let url = databaseURL ?? Self.defaultDatabaseURL
+        dbPath = url.path
+        startupError = nil
+        ownsMediaFolders = databaseURL == nil
+        // A missing key for an upgraded database must never be replaced.
+        var key = encryption.key(allowCreation: false)
+        if key == nil {
+            if FileManager.default.fileExists(atPath: url.path) {
+                var readOnly = Configuration()
+                readOnly.readonly = true
+                let existing = try DatabaseQueue(path: url.path, configuration: readOnly)
+                guard try !existing.read({ try $0.tableExists("clip_protection") }) else {
+                    throw ClipEncryptionManager.EncryptionError.keyUnavailable
+                }
+                try existing.close()
+            }
+            if ownsMediaFolders, try ClipBlobManager.shared.requiresExistingKey() {
+                throw ClipEncryptionManager.EncryptionError.keyUnavailable
+            }
+            key = encryption.key(allowCreation: true)
+        }
+        guard let key else { throw ClipEncryptionManager.EncryptionError.keyUnavailable }
+        let protection = ClipProtection(key: key)
+        self.protection = protection
+        searchIndex = try ClipSearch()
         var config = Configuration()
         config.qos = .userInitiated
         config.foreignKeysEnabled = true
         config.prepareDatabase { db in
+            protection.install(in: db)
             try db.execute(sql: "PRAGMA journal_mode = WAL;")
             try db.execute(sql: "PRAGMA synchronous = NORMAL;")
             try db.execute(sql: "PRAGMA foreign_keys = ON;")
@@ -60,15 +99,30 @@ public final class DatabaseManager: @unchecked Sendable {
 
         let pool = try DatabasePool(path: url.path, configuration: config)
         self.dbWriter = pool
-        try Migrations.migrator.migrate(pool)
+        try protection.prepare(pool) {
+            if databaseURL == nil {
+                try ClipBlobManager.shared.protectLegacyFiles(using: encryption)
+                try ThumbnailService.protectLegacyFiles(in: ThumbnailService.thumbnailsDirectoryURL, using: encryption)
+            }
+        }
     }
 
     /// In-memory database initializer specifically for testing
-    public init(inMemory: Bool) throws {
+    public convenience init(inMemory: Bool) throws {
+        try self.init(inMemory: inMemory, startupError: nil)
+    }
+
+    private init(inMemory: Bool, startupError: String?) throws {
         self.dbPath = nil
+        self.startupError = startupError
+        ownsMediaFolders = false
+        let protection = ClipProtection(key: SymmetricKey(size: .bits256))
+        self.protection = protection
+        searchIndex = try ClipSearch()
         var config = Configuration()
         config.foreignKeysEnabled = true
         config.prepareDatabase { db in
+            protection.install(in: db)
             try db.execute(sql: "PRAGMA foreign_keys = ON;")
             try db.execute(sql: "PRAGMA recursive_triggers = ON;")
             try db.execute(sql: "PRAGMA cache_size = -1024;")
@@ -76,7 +130,11 @@ public final class DatabaseManager: @unchecked Sendable {
         }
         let queue = try DatabaseQueue(configuration: config)
         self.dbWriter = queue
-        try Migrations.migrator.migrate(queue)
+        try protection.prepare(queue)
+        if startupError != nil {
+            try queue.write { try $0.execute(sql: "UPDATE app_settings SET isClipboardEnabled = 0, isPaused = 1") }
+            try queue.writeWithoutTransaction { try $0.execute(sql: "PRAGMA query_only = ON") }
+        }
     }
 
     // MARK: - Single-Pass Atomic Upsert
@@ -90,40 +148,55 @@ public final class DatabaseManager: @unchecked Sendable {
         rtfData: Data? = nil,
         htmlContent: String? = nil,
         fileURL: String? = nil,
+        fileURLs: [String] = [],
         thumbnailFilename: String? = nil,
         byteSize: Int64? = nil
     ) throws -> ClipItem {
-        let trimmed = content
-        guard !trimmed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        if let startupError { throw DatabaseError(message: startupError) }
+        guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw DatabaseError(message: "Cannot save empty clip")
         }
-
-        let formatType = ClipType.classify(content, supplied: formatType, fileURL: fileURL).rawValue
-        let hash = formatType == "image" && rtfData != nil
-            ? ClipBlobManager.computeHash(data: rtfData!)
-            : ClipItem.computeHash(for: (fileURL ?? trimmed.trimmingCharacters(in: .whitespacesAndNewlines)))
-        let payloadSize = byteSize ?? (formatType == "image" ? Int64(rtfData?.count ?? 0) : (fileURL.flatMap(URL.init(string:)).flatMap { try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize }.map(Int64.init) ?? Int64(content.utf8.count)))
-        let charCount = trimmed.count
-        let lineCount = ClipItem.computeLineCount(for: trimmed)
-        let preview = String(trimmed.prefix(150))
-        let now = Date()
-
-        // Externalize large payloads exceeding 100 KB to keep SQLite under 5 MB
-        var storedRtfData = rtfData
-        if let rtf = rtfData, rtf.count > ClipBlobManager.blobThresholdBytes {
-            let blobRef = try ClipBlobManager.shared.storeBlob(data: rtf)
-            storedRtfData = blobRef.data(using: .utf8)
+        let files = fileURLs.isEmpty ? (fileURL.map { [$0] } ?? []) : fileURLs
+        let formatType = ClipType.classify(content, supplied: formatType, fileURL: files.first).rawValue
+        let imageHash = formatType == "image" ? rtfData.map { ClipBlobManager.computeHash(data: $0) } : nil
+        let hash = try protection.identity(content: content, files: files, imageHash: imageHash)
+        let payloadSize: Int64
+        if let byteSize {
+            payloadSize = byteSize
+        } else if !files.isEmpty {
+            payloadSize = files.reduce(0) { total, path in
+                guard let url = URL(string: path), url.isFileURL,
+                      let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize else { return total }
+                let (sum, overflow) = total.addingReportingOverflow(Int64(size))
+                return overflow ? Int64.max : sum
+            }
+        } else {
+            payloadSize = Int64(formatType == "image" ? rtfData?.count ?? 0 : content.utf8.count)
         }
-
+        var payload = rtfData
+        if ownsMediaFolders, let data = rtfData, let reference = try ClipBlobManager.shared.storeBlobIfExceedsThreshold(data: data) {
+            payload = Data(reference.utf8)
+        }
+        let extraFiles = files.count > 1 ? try JSONEncoder().encode(Array(files.dropFirst())) : nil
+        let now = Date()
+        let bindings: StatementArguments = [
+            try protection.text(content, "content", hash), hash, content.count, ClipItem.computeLineCount(for: content),
+            try protection.text(sourceAppBundleId, "sourceAppBundleId", hash),
+            try protection.text(sourceAppName, "sourceAppName", hash), formatType,
+            try payload.map { try protection.seal($0, "rtfData", hash) },
+            try protection.text(htmlContent, "htmlContent", hash), try protection.text(files.first, "fileURL", hash),
+            try extraFiles.map { try protection.seal($0, "additionalFileURLs", hash) },
+            try protection.text(String(content.prefix(150)), "previewText", hash), thumbnailFilename, payloadSize, now, now
+        ]
         return try dbWriter.write { db in
             let sql = """
             INSERT INTO clip_items (
                 content, contentHash, charCount, lineCount,
                 sourceAppBundleId, sourceAppName, copyCount, isPinned,
-                formatType, rtfData, htmlContent, fileURL,
+                formatType, rtfData, htmlContent, fileURL, additionalFileURLs,
                 previewText, thumbnailFilename, byte_size,
                 createdAt, updatedAt
-            ) VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(contentHash) DO UPDATE SET
                 content = excluded.content,
                 byte_size = excluded.byte_size,
@@ -131,21 +204,18 @@ public final class DatabaseManager: @unchecked Sendable {
                 lineCount = excluded.lineCount,
                 updatedAt = excluded.updatedAt,
                 copyCount = clip_items.copyCount + 1,
-                sourceAppBundleId = coalesce(excluded.sourceAppBundleId, clip_items.sourceAppBundleId),
-                sourceAppName = coalesce(excluded.sourceAppName, clip_items.sourceAppName),
-                formatType = coalesce(excluded.formatType, clip_items.formatType),
-                rtfData = coalesce(excluded.rtfData, clip_items.rtfData),
-                htmlContent = coalesce(excluded.htmlContent, clip_items.htmlContent),
-                fileURL = coalesce(excluded.fileURL, clip_items.fileURL),
-                previewText = coalesce(excluded.previewText, clip_items.previewText),
-                thumbnailFilename = coalesce(excluded.thumbnailFilename, clip_items.thumbnailFilename)
-            RETURNING *;
+                sourceAppBundleId = excluded.sourceAppBundleId,
+                sourceAppName = excluded.sourceAppName,
+                formatType = excluded.formatType,
+                rtfData = excluded.rtfData,
+                htmlContent = excluded.htmlContent,
+                fileURL = excluded.fileURL,
+                additionalFileURLs = excluded.additionalFileURLs,
+                previewText = excluded.previewText,
+                thumbnailFilename = excluded.thumbnailFilename
+            RETURNING \(ClipProtection.full);
             """
-            guard let item = try ClipItem.fetchOne(
-                db,
-                sql: sql,
-                arguments: [trimmed, hash, charCount, lineCount, sourceAppBundleId, sourceAppName, formatType, storedRtfData, htmlContent, fileURL, preview, thumbnailFilename, payloadSize, now, now]
-            ) else {
+            guard let item = try ClipItem.fetchOne(db, sql: sql, arguments: bindings) else {
                 throw DatabaseError(message: "Failed to fetch saved clip item")
             }
             return item
@@ -160,59 +230,33 @@ public final class DatabaseManager: @unchecked Sendable {
         pinnedOnly: Bool = false
     ) throws -> [ClipItem] {
         try dbWriter.read { db in
-            let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty {
-                // Single-statement query using compound index (isPinned DESC, updatedAt DESC)
-                if pinnedOnly {
-                    let sql = """
-                    SELECT * FROM clip_items
-                    WHERE isPinned = 1
-                    ORDER BY updatedAt DESC
-                    LIMIT ?;
-                    """
-                    return try ClipItem.fetchAll(db, sql: sql, arguments: [limit])
-                } else {
-                    let sql = """
-                    SELECT * FROM clip_items
-                    WHERE isPinned = 0
-                    ORDER BY updatedAt DESC
-                    LIMIT ?;
-                    """
-                    return try ClipItem.fetchAll(db, sql: sql, arguments: [limit])
-                }
-            } else {
-                // SQLite FTS5 Virtual Table JOIN
-                // Sanitize and format FTS5 query token
-                let sanitized = Self.sanitizeFTS5Query(trimmed)
-                let sql = """
-                SELECT c.*
-                FROM clip_items c
-                JOIN clip_items_fts f ON c.id = f.rowid
-                WHERE clip_items_fts MATCH ?
-                  AND c.isPinned = ?
-                ORDER BY c.isPinned DESC, c.updatedAt DESC
-                LIMIT ?;
-                """
-                return try ClipItem.fetchAll(db, sql: sql, arguments: [sanitized, pinnedOnly ? 1 : 0, limit])
-            }
+            try self.items(in: db, search: searchQuery, pinned: pinnedOnly, limit: limit)
         }
+    }
+
+    private func items(in db: Database, search: String, pinned: Bool, limit: Int) throws -> [ClipItem] {
+        let (filter, values) = try predicate(ClipQuery(pinned: pinned, search: search), in: db)
+        return try ClipItem.fetchAll(db, sql: """
+            SELECT \(ClipProtection.full) FROM clip_items c WHERE \(filter)
+            ORDER BY updatedAt DESC, id DESC LIMIT ?
+            """, arguments: StatementArguments(values + [limit.databaseValue]))
     }
 
     public func fetchClip(id: Int64) throws -> ClipItem? {
         try dbWriter.read { db in
-            try ClipItem.fetchOne(db, sql: "SELECT * FROM clip_items WHERE id = ?;", arguments: [id])
+            try ClipItem.fetchOne(db, sql: "SELECT \(ClipProtection.full) FROM clip_items WHERE id = ?;", arguments: [id])
         }
     }
 
     public func fetchClip(hash: String) throws -> ClipItem? {
         try dbWriter.read { db in
-            try ClipItem.fetchOne(db, sql: "SELECT * FROM clip_items WHERE contentHash = ?;", arguments: [hash])
+            try ClipItem.fetchOne(db, sql: "SELECT \(ClipProtection.full) FROM clip_items WHERE contentHash = ?;", arguments: [hash])
         }
     }
 
     public func mostRecentClip() throws -> ClipItem? {
         try dbWriter.read { db in
-            try ClipItem.fetchOne(db, sql: "SELECT * FROM clip_items ORDER BY updatedAt DESC, id DESC LIMIT 1;")
+            try ClipItem.fetchOne(db, sql: "SELECT \(ClipProtection.full) FROM clip_items ORDER BY updatedAt DESC, id DESC LIMIT 1;")
         }
     }
 
@@ -232,6 +276,7 @@ public final class DatabaseManager: @unchecked Sendable {
 
     /// Reclaims transient SQLite memory when popover closes via PRAGMA shrink_memory
     public func shrinkMemory() {
+        try? searchIndex.release()
         try? dbWriter.write { db in
             try? db.execute(sql: "PRAGMA shrink_memory;")
         }
@@ -288,7 +333,6 @@ public final class DatabaseManager: @unchecked Sendable {
     public func deleteAllClips() throws {
         try dbWriter.write { db in
             try db.execute(sql: "DELETE FROM clip_items;")
-            try db.execute(sql: "DELETE FROM clip_items_fts;")
         }
         try? optimizeDatabase()
     }
@@ -339,14 +383,14 @@ public final class DatabaseManager: @unchecked Sendable {
     /// (left behind by deletes, history pruning and "Clear").
     /// Files younger than 10 minutes are kept, so a clip being saved right now is never affected.
     public func sweepOrphanedFiles() {
-        guard dbPath != nil else { return } // in-memory test databases don't own the shared folders
+        guard ownsMediaFolders else { return } // in-memory test databases don't own the shared folders
         let refs: (blobs: Set<String>, thumbs: Set<String>)
         do {
             refs = try dbWriter.read { db in
                 var blobs = Set<String>()
-                let blobRows = try Data.fetchAll(db, sql: "SELECT rtfData FROM clip_items WHERE rtfData IS NOT NULL AND length(rtfData) < 128;")
+                let blobRows = try Data.fetchAll(db, sql: "SELECT clip_read(rtfData, 'rtfData', contentHash) FROM clip_items WHERE rtfData IS NOT NULL AND length(rtfData) < 128;")
                 for data in blobRows {
-                    if let s = String(data: data, encoding: .utf8), s.hasPrefix("blob://") {
+                    if let s = ClipBlobManager.reference(from: data) {
                         blobs.insert(String(s.dropFirst(7)) + ".bin")
                     }
                 }
@@ -424,39 +468,7 @@ public final class DatabaseManager: @unchecked Sendable {
         limit: Int = 100
     ) -> ValueObservation<ValueReducers.Fetch<[ClipItem]>> {
         ValueObservation.tracking { db in
-            let query = searchQuery().trimmingCharacters(in: .whitespacesAndNewlines)
-            let isPinnedOnly = pinnedOnly()
-            if query.isEmpty {
-                if isPinnedOnly {
-                    let sql = """
-                    SELECT * FROM clip_items
-                    WHERE isPinned = 1
-                    ORDER BY updatedAt DESC
-                    LIMIT ?;
-                    """
-                    return try ClipItem.fetchAll(db, sql: sql, arguments: [limit])
-                } else {
-                    let sql = """
-                    SELECT * FROM clip_items
-                    WHERE isPinned = 0
-                    ORDER BY updatedAt DESC
-                    LIMIT ?;
-                    """
-                    return try ClipItem.fetchAll(db, sql: sql, arguments: [limit])
-                }
-            } else {
-                let sanitized = Self.sanitizeFTS5Query(query)
-                let sql = """
-                SELECT c.*
-                FROM clip_items c
-                JOIN clip_items_fts f ON c.id = f.rowid
-                WHERE clip_items_fts MATCH ?
-                  AND c.isPinned = ?
-                ORDER BY c.isPinned DESC, c.updatedAt DESC
-                LIMIT ?;
-                """
-                return try ClipItem.fetchAll(db, sql: sql, arguments: [sanitized, isPinnedOnly ? 1 : 0, limit])
-            }
+            try self.items(in: db, search: searchQuery(), pinned: pinnedOnly(), limit: limit)
         }
     }
 

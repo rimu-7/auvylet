@@ -1,43 +1,8 @@
 import Foundation
 import Testing
-import SQLite3
 @testable import Auvylet
 
 struct NotchIntegrationTests {
-    @Test func notificationDatabaseReaderSupportsExpectedSchemaAndRejectsUnknownSchema() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("fluxbar-notifications-\(UUID().uuidString).sqlite")
-        defer { try? FileManager.default.removeItem(at: url) }
-        var database: OpaquePointer?
-        #expect(sqlite3_open(url.path, &database) == SQLITE_OK)
-        defer { sqlite3_close(database) }
-        #expect(sqlite3_exec(database, "CREATE TABLE app(app_id INTEGER PRIMARY KEY, identifier TEXT); CREATE TABLE record(uuid BLOB, app_id INTEGER, data BLOB, delivered_date REAL); INSERT INTO app VALUES(1, 'com.example.chat');", nil, nil, nil) == SQLITE_OK)
-        let data = try PropertyListSerialization.data(fromPropertyList: ["req": ["titl": "Hi", "body": "Hello"]], format: .binary, options: 0)
-        let hex = data.map { String(format: "%02x", $0) }.joined()
-        let query = "INSERT INTO record VALUES(X'1234', 1, X'\(hex)', 100.0)"
-        #expect(sqlite3_exec(database, query, nil, nil, nil) == SQLITE_OK)
-        let result = try NotchNotificationReader.read(paths: [url.path])
-        #expect(result.count == 1)
-        #expect(result.first?.title == "Hi")
-        #expect(result.first?.date == Date(timeIntervalSinceReferenceDate: 100))
-        #expect(sqlite3_exec(database, "DROP TABLE record", nil, nil, nil) == SQLITE_OK)
-        #expect(throws: (any Error).self) { try NotchNotificationReader.read(paths: [url.path]) }
-    }
-    @Test func notificationDecoderCombinesSubtitleAndBodyWithoutLosingLineBreaks() throws {
-        let data = try PropertyListSerialization.data(fromPropertyList: ["req": ["titl": "Meeting", "subt": "Team", "body": "Line one\nLine two"]], format: .binary, options: 0)
-        let date = Date(timeIntervalSince1970: 100)
-        let item = try #require(NotchNotificationReader.decode(id: "1", app: "com.example.app", data: data, date: date))
-        #expect(item.title == "Meeting")
-        #expect(item.message == "Team\nLine one\nLine two")
-        #expect(item.date == date)
-        #expect(item.bundleID == "com.example.app")
-    }
-    @Test func notificationDecoderRejectsUnknownSchemaAndEmptyRecords() throws {
-        for payload: [String: Any] in [["req": [:]], ["unrecognized": "schema"]] {
-            let data = try PropertyListSerialization.data(fromPropertyList: payload, format: .binary, options: 0)
-            #expect(NotchNotificationReader.decode(id: "1", app: "com.example.app", data: data, date: .now) == nil)
-        }
-        #expect(NotchNotificationReader.decode(id: "1", app: "com.example.app", data: Data([0, 1, 2]), date: .now) == nil)
-    }
     @Test func meetingLinksRequireAnExactHostOrSubdomain() {
         #expect(NotchMeetingLink.find(in: "Join https://us02web.zoom.us/j/123")?.host == "us02web.zoom.us")
         #expect(NotchMeetingLink.find(in: "https://meet.google.com/abc-defg-hij") != nil)
@@ -89,6 +54,93 @@ struct NotchIntegrationTests {
         let removeURL = try #require(URL(string: "auvylet://progress?id=export&remove=1"))
         #expect(NotchProgressURLParser.parse(removeURL) == .remove(id: "export"))
         #expect(NotchProgressURLParser.safeFilename(for: "../bad/id") == "_bad_id")
+    }
+
+    @Test func progressRejectsInvalidMeasurementsInURLsAndFiles() throws {
+        let queries = [
+            "speed=1e30", "speed=9223372036854775808", "speed=nan", "speed=inf",
+            "speed=-1", "speed=unknown", "speed", "received=-1", "loaded=-1",
+            "total=-1", "total=9223372036854775808", "fraction=nan", "percent=inf"
+        ]
+        for query in queries {
+            let url = try #require(URL(string: "auvylet://progress?id=job&\(query)"))
+            #expect(NotchProgressURLParser.parse(url) == nil)
+        }
+        for field in [
+            #""speedBytesPerSec":1e30"#, #""speedBytesPerSec":9223372036854775808"#,
+            #""speedBytesPerSec":-1"#, #""bytesCompleted":-9223372036854775808"#,
+            #""bytesTotal":-1"#, #""bytesTotal":9223372036854775808"#
+        ] {
+            let json = #"{"id":"job","title":"Job","status":"running",\#(field)}"#
+            #expect(throws: (any Error).self) { try NotchProgressRecord.decode(Data(json.utf8)) }
+        }
+    }
+
+    @Test func progressFormattingOmitsUnsafeMeasurementsAndPreservesValidOnes() throws {
+        var item = NotchProgressRecord(id: "job", title: "Job", fraction: 0.42, status: "running")
+        for speed in [1e30, Double(Int64.max), .infinity, .nan, -1] {
+            item.speedBytesPerSec = speed
+            #expect(item.formattedCompactRight == "42%")
+            #expect(item.formattedDetailLine == nil)
+        }
+        item.fraction = .nan
+        item.speedBytesPerSec = Double(Int64.max).nextDown
+        item.bytesCompleted = .min
+        item.bytesTotal = .max
+        #expect(item.formattedPercentage == nil)
+        #expect(item.formattedCompactRight.hasSuffix("/s"))
+        #expect(item.formattedDetailLine == item.formattedCompactRight)
+
+        let url = try #require(URL(string: "notchall://progress?id=job&loaded=4096&total=8192&speed=2048.5"))
+        guard case .upsert(let valid)? = NotchProgressURLParser.parse(url) else {
+            Issue.record("Expected a fractional transfer rate to be accepted")
+            return
+        }
+        let rate = ByteCountFormatter.string(fromByteCount: 2048, countStyle: .file) + "/s"
+        #expect(valid.formattedCompactRight == "50% · \(rate)")
+        #expect(valid.formattedDetailLine?.hasSuffix("\(rate) · 2s left") == true)
+    }
+
+    @Test @MainActor func progressRateRecoversAfterAnUnrepresentableSample() {
+        let store = NotchProgressStore(watchDownloads: false)
+        let start = Date(timeIntervalSinceReferenceDate: 0)
+        var item = NotchProgressRecord(id: "job", title: "Job", fraction: 0, status: "running", bytesTotal: .max)
+        #expect(store.applySpeed(to: item, now: start).speedBytesPerSec == nil)
+        item.fraction = 1
+        #expect(item.transferredBytes == Int64.max)
+        let peak = store.applySpeed(to: item, now: start.addingTimeInterval(0.5))
+        #expect(peak.formattedCompactRight == "100%")
+        #expect(peak.speedBytesPerSec == nil)
+        item.bytesCompleted = 0
+        _ = store.applySpeed(to: item, now: start.addingTimeInterval(1))
+        item.bytesCompleted = 4096
+        #expect(store.applySpeed(to: item, now: start.addingTimeInterval(2)).speedBytesPerSec == 4096)
+    }
+
+    @Test @MainActor func progressReloadSkipsInvalidFilesAndKeepsLastValidUpdate() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = NotchProgressStore(directory: root, watchDownloads: false)
+        let valid = try #require(URL(string: "auvylet://progress?id=job&fraction=1&total=9223372036854775807"))
+        #expect(store.handle(url: valid))
+        let originalItems = store.items
+        let file = root.appendingPathComponent("job.json")
+        let saved = try Data(contentsOf: file)
+        let invalid = try #require(URL(string: "notchall://progress?id=job&speed=1e30"))
+        #expect(!store.handle(url: invalid))
+        #expect(store.items == originalItems)
+        #expect(try Data(contentsOf: file) == saved)
+
+        let badFile = root.appendingPathComponent("old.json")
+        let badData = Data(#"{"id":"old","title":"Old","status":"running","speedBytesPerSec":1e30}"#.utf8)
+        try badData.write(to: badFile)
+        let reloaded = NotchProgressStore(directory: root, watchDownloads: false)
+        await reloaded.refresh()?.value
+        #expect(reloaded.items.map(\.id) == ["job"])
+        #expect(reloaded.items.first?.formattedCompactRight == "100%")
+        #expect(reloaded.items.first?.transferredBytes == Int64.max)
+        #expect(reloaded.error?.contains("old.json") == true)
+        #expect(try Data(contentsOf: badFile) == badData)
     }
 
     @Test func browserDownloadScannerReadsSafariBundleProgressAndChromePartFiles() throws {

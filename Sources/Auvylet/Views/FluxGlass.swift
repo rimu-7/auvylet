@@ -46,18 +46,7 @@ extension ClipType {
 }
 
 struct FluxGlassBackground: View {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.colorScheme) private var scheme
-    var body: some View {
-        ZStack {
-            if reduceTransparency || contrast == .increased { Color(nsColor: .windowBackgroundColor) }
-            else {
-                VisualEffectView(material: .hudWindow, blendingMode: .behindWindow, state: .active)
-                (scheme == .dark ? Color.black.opacity(0.28) : Color.white.opacity(0.025))
-            }
-        }.ignoresSafeArea()
-    }
+    var body: some View { WorkspaceBackdrop().ignoresSafeArea() }
 }
 
 private struct FluxGlassModifier: ViewModifier {

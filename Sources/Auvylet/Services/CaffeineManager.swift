@@ -25,6 +25,7 @@ public final class CaffeineManager: ObservableObject {
     @Published public private(set) var activeSince: Date?
 
     @Published public private(set) var endsAt: Date?
+    @Published public private(set) var totalDuration: TimeInterval?
     private var expiryTimer: Timer?
     private var batterySubscription: AnyCancellable?
     private var settingsSubscription: AnyCancellable?
@@ -46,6 +47,82 @@ public final class CaffeineManager: ObservableObject {
         isActive.toggle()
     }
 
+    public func start(minutes: Int) {
+        var settings = ClipBarViewModel.shared.settings
+        settings.caffeineMinutes = max(0, minutes)
+        settings.isCaffeineEnabled = true
+        ClipBarViewModel.shared.updateSettings(settings)
+        if isActive {
+            releaseAssertion()
+        }
+        isActive = true
+    }
+
+    public func extend(byMinutes minutes: Int) {
+        guard minutes > 0 else { return }
+        guard isActive else {
+            start(minutes: minutes)
+            return
+        }
+        let added = TimeInterval(minutes * 60)
+        let base = max(Date(), endsAt ?? Date())
+        let nextEnd = base.addingTimeInterval(added)
+        if let start = activeSince {
+            totalDuration = max(added, nextEnd.timeIntervalSince(start))
+        } else {
+            totalDuration = max(added, nextEnd.timeIntervalSinceNow)
+        }
+        scheduleExpiry(at: nextEnd)
+    }
+
+    public func remainingSeconds(at date: Date) -> TimeInterval? {
+        guard isActive, let endsAt else { return nil }
+        return max(0, endsAt.timeIntervalSince(date))
+    }
+
+    public func remainingFraction(at date: Date) -> Double {
+        guard isActive else { return 0 }
+        guard let remaining = remainingSeconds(at: date), let total = totalDuration, total > 0 else {
+            return 1.0
+        }
+        return min(1.0, max(0.0, remaining / total))
+    }
+
+    public func remainingText(at date: Date) -> String? {
+        guard let remaining = remainingSeconds(at: date) else { return nil }
+        let total = Int(ceil(remaining))
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        if h > 0 {
+            return String(format: "%d:%02d:%02d", h, m, s)
+        }
+        return String(format: "%02d:%02d", m, s)
+    }
+
+    public func compactRemainingText(at date: Date) -> String? {
+        guard let remaining = remainingSeconds(at: date) else { return nil }
+        let total = Int(ceil(remaining))
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        if h > 0 {
+            return String(format: "%dh %02dm", h, m)
+        }
+        return String(format: "%d:%02d", m, s)
+    }
+
+    private func scheduleExpiry(at date: Date) {
+        expiryTimer?.invalidate()
+        endsAt = date
+        let interval = max(1, date.timeIntervalSinceNow)
+        let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
+            Task { @MainActor in self?.releaseAssertion() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        expiryTimer = timer
+    }
+
     private func activate() {
         let settings = ClipBarViewModel.shared.settings
         guard settings.isCaffeineEnabled else { isActive = false; return }
@@ -65,12 +142,12 @@ public final class CaffeineManager: ObservableObject {
             assertionID = newID
             activeSince = Date()
             if settings.caffeineMinutes > 0 {
-                endsAt = Date().addingTimeInterval(Double(settings.caffeineMinutes) * 60)
-                let timer = Timer(timeInterval: Double(settings.caffeineMinutes) * 60, repeats: false) { [weak self] _ in
-                    Task { @MainActor in self?.releaseAssertion() }
-                }
-                RunLoop.main.add(timer, forMode: .common)
-                expiryTimer = timer
+                let duration = Double(settings.caffeineMinutes) * 60
+                totalDuration = duration
+                scheduleExpiry(at: Date().addingTimeInterval(duration))
+            } else {
+                totalDuration = nil
+                endsAt = nil
             }
         } else {
             print("Caffeine: failed to create power assertion (IOReturn \(result))")
@@ -91,7 +168,7 @@ public final class CaffeineManager: ObservableObject {
             IOPMAssertionRelease(assertionID)
             assertionID = IOPMAssertionID(kIOPMNullAssertionID)
         }
-        expiryTimer?.invalidate(); expiryTimer = nil; endsAt = nil
+        expiryTimer?.invalidate(); expiryTimer = nil; endsAt = nil; totalDuration = nil
         activeSince = nil
         if isActive { isActive = false }
     }

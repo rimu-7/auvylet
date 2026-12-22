@@ -2,9 +2,7 @@ import Foundation
 import CryptoKit
 import Security
 
-/// High-performance CryptoKit AES-GCM payload encryption service
-/// Stores 256-bit symmetric encryption keys in the macOS Keychain with
-/// `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` to guarantee zero plaintext secret leakage to disk.
+/// CryptoKit payload encryption using a device-local Keychain key.
 public final class ClipEncryptionManager: @unchecked Sendable {
     public static let shared = ClipEncryptionManager()
 
@@ -39,9 +37,17 @@ public final class ClipEncryptionManager: @unchecked Sendable {
 
     public init() {}
 
+    // Isolated stores and tests never consult the login Keychain.
+    init(ephemeralKey: SymmetricKey?) {
+        cachedKey = ephemeralKey
+        keyUnavailable = ephemeralKey == nil
+    }
+
     /// The AES-256 key, created on first use. Nil when the Keychain refused access this session;
     /// new payload capture fails instead of writing plaintext or orphaning old encrypted data.
-    public var symmetricKey: SymmetricKey? {
+    public var symmetricKey: SymmetricKey? { key(allowCreation: true) }
+
+    func key(allowCreation: Bool) -> SymmetricKey? {
         lock.lock()
         defer { lock.unlock() }
 
@@ -56,6 +62,7 @@ public final class ClipEncryptionManager: @unchecked Sendable {
             keyUnavailable = true
             return nil
         case .notFound:
+            guard allowCreation else { return nil }
             // First run: create the key. Only use it once it's saved, or later launches couldn't decrypt.
             let newKey = SymmetricKey(size: .bits256)
             guard saveKeyToKeychain(newKey) else {
@@ -79,7 +86,7 @@ public final class ClipEncryptionManager: @unchecked Sendable {
 
     /// Decrypts AES-GCM sealed data, verifying authentication tag
     public func decrypt(data: Data) throws -> Data {
-        guard let key = symmetricKey else { throw EncryptionError.keyUnavailable }
+        guard let key = key(allowCreation: false) else { throw EncryptionError.keyUnavailable }
         let box = try AES.GCM.SealedBox(combined: data)
         return try AES.GCM.open(box, using: key)
     }

@@ -18,6 +18,18 @@ public final class ClipBarViewModel: ObservableObject {
 
     // Ultra-lightweight metadata-only projection for SwiftUI (~200 bytes per row instead of 50KB+)
     @Published public var clips: [ClipListSummary] = []
+    @Published public var pinnedClips: [ClipListSummary] = []
+    @Published private(set) var pinnedTotalCount = 0
+    @Published private(set) var loadingPins = false
+    @Published private(set) var pageRevision = 0
+    @Published private(set) var previewImage: NSImage?
+    private var previewRevision = 0
+    @Published public var unpinnedTotalCount: Int = 0
+    @Published public var accordionPages: [Int: [ClipListSummary]] = [:]
+    @Published public var loadingAccordionPages: Set<Int> = []
+    @Published public var expandedClipID: Int64?
+    @Published public var expandedClipItem: ClipItem?
+    nonisolated public static let accordionPageSize = 20
     @Published public var searchQuery: String = ""
     @Published public var filterMode: FilterMode = .all
     @Published public var typeFilter: ClipType?
@@ -46,9 +58,12 @@ public final class ClipBarViewModel: ObservableObject {
     private var settingsCancellable: AnyDatabaseCancellable?
     private var searchDebounce: AnyCancellable?
     private var clipRecordedSub: AnyCancellable?
+    private var clipRejectedSub: AnyCancellable?
     private var isLoadingNextPage: Bool = false
     private let queryQueue = DispatchQueue(label: "com.fluxbar.clipQueries", qos: .userInitiated)
     private var generation = 0
+    private var loadedQuery: ClipQuery?
+    var resultsMatchQuery: Bool { loadedQuery == query }
     private var selectionAnchor: Int?
     private var controlVisible = false
     public var query: ClipQuery {
@@ -71,6 +86,7 @@ public final class ClipBarViewModel: ObservableObject {
         self.pasteboardService = service
 
         settings = (try? databaseManager.fetchSettings()) ?? .default
+        errorMessage = databaseManager.startupError
         setupObservations()
         // Lists are loaded when the workspace opens, not in a menu-bar-only launch.
 
@@ -79,7 +95,15 @@ public final class ClipBarViewModel: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 guard let self = self, (self.isPopoverVisible || self.controlVisible) else { return }
+                self.errorMessage = nil
                 self.refreshClips()
+            }
+
+        clipRejectedSub = NotificationCenter.default.publisher(for: .clipSuiteDidRejectClip)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] note in
+                guard let self, let reason = note.object as? String else { return }
+                self.errorMessage = reason
             }
     }
 
@@ -107,15 +131,16 @@ public final class ClipBarViewModel: ObservableObject {
             }
         )
 
-        // Debounce search input and refresh first page
+        // A delayed search must not repopulate history after the workspace closes.
         searchDebounce = Publishers.CombineLatest4($searchQuery, $filterMode, $typeFilter, $sizeFilter)
             .dropFirst()
             .debounce(for: .milliseconds(150), scheduler: RunLoop.main)
             .sink { [weak self] _ in
-                self?.selectedClips = [:]
-                self?.selectedIndex = 0
-                self?.selectionAnchor = nil
-                self?.refreshClips()
+                guard let self, self.isPopoverVisible || self.controlVisible else { return }
+                self.selectedClips = [:]
+                self.selectedIndex = 0
+                self.selectionAnchor = nil
+                self.refreshClips()
             }
     }
 
@@ -125,16 +150,42 @@ public final class ClipBarViewModel: ObservableObject {
         generation += 1
         let token = generation
         let request = query
+        let pinnedRequest = ClipQuery(pinned: true, search: searchQuery, type: typeFilter,
+                                      minimumBytes: sizeFilter.range.minimum, maximumBytes: sizeFilter.range.maximum)
+        let unpinnedRequest = ClipQuery(pinned: false, search: searchQuery, type: typeFilter,
+                                        minimumBytes: sizeFilter.range.minimum, maximumBytes: sizeFilter.range.maximum)
         let db = dbManager
         isLoadingNextPage = false
+        let pinLimit = resultsMatchQuery ? min(10_000, max(Self.accordionPageSize, pinnedClips.count)) : Self.accordionPageSize
         queryQueue.async { [weak self] in
             do {
                 let items = try db.listClips(request, limit: 50)
+                let pinCount = try db.countClips(pinnedRequest)
+                let pinnedItems = try db.listClips(pinnedRequest, limit: pinLimit)
+                let unpinnedCount = try db.countClips(unpinnedRequest)
+                let firstPage = try db.listClipsPage(unpinnedRequest, offset: 0, limit: Self.accordionPageSize)
                 let aggregates = try db.clipAggregates()
                 let stats = try db.getDatabaseStats(aggregates: aggregates)
                 Task { @MainActor [weak self] in
                     guard let self, self.generation == token else { return }
+                    self.loadedQuery = request
                     self.clips = items
+                    self.pinnedClips = pinnedItems
+                    self.pinnedTotalCount = pinCount
+                    self.loadingPins = false
+                    self.pageRevision += 1
+                    self.unpinnedTotalCount = unpinnedCount
+                    self.accordionPages = [0: firstPage]
+                    self.loadingAccordionPages = []
+                    // A recapture can replace rich content while keeping the same ID.
+                    if let expandedID = self.expandedClipID {
+                        self.expandedClipID = nil
+                        self.previewImage = nil
+                        self.expandedClipItem = nil
+                        if let current = (pinnedItems + firstPage).first(where: { $0.id == expandedID }) {
+                            self.toggleExpandClip(current)
+                        }
+                    }
                     if self.aggregates != aggregates { self.aggregates = aggregates }
                     if self.databaseStats != stats { self.databaseStats = stats }
                     self.hasMorePages = items.count == 50
@@ -142,6 +193,108 @@ public final class ClipBarViewModel: ObservableObject {
                 }
             } catch {
                 Task { @MainActor [weak self] in self?.errorMessage = error.localizedDescription }
+            }
+        }
+    }
+
+    public func loadAccordionPage(_ pageIndex: Int) {
+        guard resultsMatchQuery, pageIndex >= 0, pageIndex < (unpinnedTotalCount + Self.accordionPageSize - 1) / Self.accordionPageSize,
+              accordionPages[pageIndex] == nil,
+              !loadingAccordionPages.contains(pageIndex) else { return }
+        loadingAccordionPages.insert(pageIndex)
+        let token = generation
+        let unpinnedRequest = ClipQuery(pinned: false, search: searchQuery, type: typeFilter,
+                                        minimumBytes: sizeFilter.range.minimum, maximumBytes: sizeFilter.range.maximum)
+        let db = dbManager
+        let offset = pageIndex * Self.accordionPageSize
+        queryQueue.async { [weak self] in
+            do {
+                let pageItems = try db.listClipsPage(unpinnedRequest, offset: offset, limit: Self.accordionPageSize)
+                Task { @MainActor [weak self] in
+                    guard let self, self.generation == token else { return }
+                    self.accordionPages[pageIndex] = pageItems
+                    self.loadingAccordionPages.remove(pageIndex)
+                }
+            } catch {
+                Task { @MainActor [weak self] in
+                    guard let self, self.generation == token else { return }
+                    self.loadingAccordionPages.remove(pageIndex)
+                    self.errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func loadMorePins() {
+        guard resultsMatchQuery, !loadingPins, pinnedClips.count < pinnedTotalCount, let cursor = pinnedClips.last else { return }
+        loadingPins = true
+        let token = generation
+        var filter = query
+        filter.pinned = true
+        let request = filter
+        let db = dbManager
+        queryQueue.async { [weak self] in
+            do {
+                let next = try db.listClips(request, after: cursor, limit: 20)
+                Task { @MainActor [weak self] in
+                    guard let self, self.generation == token else { return }
+                    self.pinnedClips.append(contentsOf: next)
+                    if next.isEmpty { self.pinnedTotalCount = self.pinnedClips.count }
+                    self.loadingPins = false
+                }
+            } catch {
+                Task { @MainActor [weak self] in
+                    guard let self, self.generation == token else { return }
+                    self.loadingPins = false
+                    self.errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    public func toggleExpandClip(_ item: ClipListSummary) {
+        guard let id = item.id else { return }
+        previewRevision += 1
+        let revision = previewRevision
+        previewImage = nil
+        expandedClipItem = nil
+        if expandedClipID == id {
+            expandedClipID = nil
+            return
+        }
+        expandedClipID = id
+        let db = dbManager
+        queryQueue.async { [weak self] in
+            do {
+                guard var clip = try db.fetchClip(id: id) else {
+                    throw DatabaseError(message: "This clip is no longer in history.")
+                }
+                var thumbnail: NSImage?
+                if clip.formatType == "image" {
+                    guard let bytes = clip.resolvedRtfData,
+                          let preview = ThumbnailService.createDownsampledThumbnailData(from: bytes, maxPixelSize: 900),
+                          let image = NSImage(data: preview) else {
+                        throw DatabaseError(message: "Could not load the image preview. Check clipboard storage.")
+                    }
+                    thumbnail = image
+                }
+                // The preview never holds full image data or unbounded body text.
+                clip.rtfData = nil
+                clip.htmlContent = nil
+                clip.content = String(clip.content.prefix(50_000))
+                let ready = clip
+                let image = thumbnail
+                Task { @MainActor [weak self] in
+                    guard let self, self.previewRevision == revision, self.expandedClipID == id else { return }
+                    self.previewImage = image
+                    self.expandedClipItem = ready
+                }
+            } catch {
+                Task { @MainActor [weak self] in
+                    guard let self, self.previewRevision == revision, self.expandedClipID == id else { return }
+                    self.expandedClipID = nil
+                    self.errorMessage = error.localizedDescription
+                }
             }
         }
     }
@@ -197,6 +350,42 @@ public final class ClipBarViewModel: ObservableObject {
             } catch { Task { @MainActor [weak self] in self?.errorMessage = error.localizedDescription } }
         }
     }
+    func selectAllResults() {
+        let token = generation
+        let db = dbManager
+        let request = query
+        queryQueue.async { [weak self] in
+            do {
+                var filter = request
+                filter.pinned = false
+                let recent = try db.selectClips(filter)
+                filter.pinned = true
+                let result = recent.merging(try db.selectClips(filter)) { first, _ in first }
+                Task { @MainActor [weak self] in
+                    guard let self, self.generation == token else { return }
+                    self.selectionMode = true
+                    self.selectedClips = result
+                }
+            } catch {
+                Task { @MainActor [weak self] in self?.errorMessage = error.localizedDescription }
+            }
+        }
+    }
+
+    func finishSelection() {
+        selectedClips = [:]
+        selectionMode = false
+    }
+
+    func pinSelection(_ pinned: Bool) {
+        let ids = selectedIDs
+        mutate { try $0.setPinned(ids: ids, pinned: pinned) }
+    }
+
+    func deleteConfirmed(_ ids: Set<Int64>) {
+        mutate { _ = try $0.deleteClips(ids: ids) }
+    }
+
     public func bulkPin() {
         let ids = selectedIDs
         let pinned = filterMode != .pinned
@@ -211,7 +400,7 @@ public final class ClipBarViewModel: ObservableObject {
         queryQueue.async { [weak self] in
             do {
                 try action(db)
-                Task { @MainActor [weak self] in self?.selectedClips = [:]; self?.refreshClips() }
+                Task { @MainActor [weak self] in self?.finishSelection(); self?.refreshClips() }
             } catch { Task { @MainActor [weak self] in self?.errorMessage = error.localizedDescription } }
         }
     }
@@ -219,7 +408,18 @@ public final class ClipBarViewModel: ObservableObject {
     /// Releases cached search results when popover closes to keep memory <15 MB
     public func releaseCachedSearchResults() {
         generation += 1
+        loadedQuery = nil
         clips = []
+        pinnedClips = []
+        pinnedTotalCount = 0
+        unpinnedTotalCount = 0
+        previewImage = nil
+        previewRevision += 1
+        loadingPins = false
+        accordionPages = [:]
+        loadingAccordionPages = []
+        expandedClipID = nil
+        expandedClipItem = nil
         selectedClips = [:]
         selectionAnchor = nil
         selectionMode = false
@@ -250,7 +450,12 @@ public final class ClipBarViewModel: ObservableObject {
         queryQueue.async { [weak self] in
             do {
                 guard var clip = try db.fetchClip(id: id) else { return }
-                clip.rtfData = clip.resolvedRtfData
+                if clip.rtfData != nil {
+                    guard let bytes = clip.resolvedRtfData else {
+                        throw DatabaseError(message: "The original clip is unavailable. Check your Keychain and clipboard files.")
+                    }
+                    clip.rtfData = bytes
+                }
                 let ready = clip
                 Task { @MainActor [weak self] in
                     self?.copyClip(ready)
@@ -325,6 +530,28 @@ public final class ClipBarViewModel: ObservableObject {
 
     public func optimizeStorage() {
         mutate { try $0.optimizeDatabase() }
+    }
+
+    func saveShortcut(code: Int, modifiers: Int) -> String? {
+        var candidate = settings
+        candidate.shortcutKeyCode = code
+        candidate.shortcutModifiers = modifiers
+        return Self.commitShortcut(previous: settings, candidate: candidate, register: GlobalShortcut.shared.configure) {
+            try dbManager.updateSettings($0)
+            settings = $0
+        }
+    }
+
+    static func commitShortcut(previous: AppSettings, candidate: AppSettings,
+                               register: (AppSettings) -> String?, save: (AppSettings) throws -> Void) -> String? {
+        if let error = register(candidate) { return error }
+        do { try save(candidate); return nil }
+        catch {
+            if let rollback = register(previous) {
+                return "Could not save or restore your shortcut. " + rollback
+            }
+            return "Could not save your shortcut. The previous shortcut is still active."
+        }
     }
 
     public func updateSettings(_ newSettings: AppSettings) {

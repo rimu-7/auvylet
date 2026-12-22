@@ -18,6 +18,14 @@ public final class SpeedMeterViewModel: ObservableObject {
     @Published public var showingSettings: Bool = false
     @Published public private(set) var samplingError: String?
 
+    @Published public private(set) var persistenceError: BandwidthStore.PersistenceIssue?
+
+    var statusText: String {
+        if !isSpeedMeterEnabled { return "Paused" }
+        if samplingError != nil { return "Error" }
+        return interfaceInfo.isConnected ? "Live" : "Offline"
+    }
+
     private let monitor: NetworkSpeedMonitor
     private let dbManager: DatabaseManager
     private var cancellables = Set<AnyCancellable>()
@@ -36,7 +44,7 @@ public final class SpeedMeterViewModel: ObservableObject {
         let settings = (try? databaseManager.fetchSettings()) ?? .default
         self.isSpeedMeterEnabled = settings.isSpeedMeterEnabled
         monitor.configure(enabled: settings.isSpeedMeterEnabled, interval: settings.networkRefreshSeconds,
-                          meterVisible: settings.showInMenuBar && settings.showNetworkModule)
+                          meterVisible: settings.networkMeterVisible)
 
         // Forward monitor published updates
         monitor.$currentSpeed
@@ -59,6 +67,7 @@ public final class SpeedMeterViewModel: ObservableObject {
             .receive(on: RunLoop.main)
             .assign(to: &$interfaceInfo)
 
+        monitor.$persistenceError.receive(on: RunLoop.main).assign(to: &$persistenceError)
         monitor.$samplingError.receive(on: RunLoop.main).assign(to: &$samplingError)
 
         setupSettingsObservation()
@@ -77,7 +86,7 @@ public final class SpeedMeterViewModel: ObservableObject {
                         self.isSpeedMeterEnabled = newSettings.isSpeedMeterEnabled
                     }
                     self.monitor.configure(enabled: newSettings.isSpeedMeterEnabled, interval: newSettings.networkRefreshSeconds,
-                                           meterVisible: newSettings.showInMenuBar && newSettings.showNetworkModule)
+                                           meterVisible: newSettings.networkMeterVisible)
                 }
             }
         )
@@ -87,17 +96,9 @@ public final class SpeedMeterViewModel: ObservableObject {
         currentSpeed.menuBarLabel
     }
 
-    public func resetMonthUsage() {
-        monitor.resetCurrentMonthUsage()
-        monthUsage = monitor.monthUsage
-    }
-
-    public func resetAllUsage() {
-        monitor.resetAllStatistics()
-        monthUsage = monitor.monthUsage
-        todayUsage = monitor.todayUsage
-        sessionUsage = monitor.sessionUsage
-    }
+    public func resetMonthUsage() { monitor.resetCurrentMonthUsage() }
+    public func resetAllUsage() { monitor.resetAllStatistics() }
+    public func retryPersistence() { monitor.retryPersistence() }
 
     public func toggleSpeedMeterEnabled() {
         var current = (try? dbManager.dbWriter.read { try AppSettings.fetchOne($0, key: 1) }) ?? .default

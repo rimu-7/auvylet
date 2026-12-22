@@ -36,6 +36,40 @@ public final class ClipBlobManager: @unchecked Sendable {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
+    static func reference(from data: Data) -> String? {
+        guard data.count == 71, let value = String(data: data, encoding: .utf8),
+              value.hasPrefix("blob://"), value.dropFirst(7).allSatisfy(\.isHexDigit) else { return nil }
+        return value
+    }
+
+    func requiresExistingKey() throws -> Bool {
+        for url in try fileManager.contentsOfDirectory(at: blobsDirectoryURL, includingPropertiesForKeys: nil)
+        where url.pathExtension == "bin" {
+            let hash = url.deletingPathExtension().lastPathComponent
+            guard hash.count == 64, hash.allSatisfy(\.isHexDigit) else { continue }
+            let data = try Data(contentsOf: url, options: .mappedIfSafe)
+            if data.starts(with: Data("FBC1".utf8)) || Self.computeHash(data: data) != hash { return true }
+        }
+        return false
+    }
+
+    // Early versions accepted raw image and RTF blobs. Upgrade owned files in
+    // place with an atomic write, preserving references and already sealed files.
+    func protectLegacyFiles(using encryption: ClipEncryptionManager) throws {
+        for url in try fileManager.contentsOfDirectory(at: blobsDirectoryURL, includingPropertiesForKeys: nil)
+        where url.pathExtension == "bin" {
+            let hash = url.deletingPathExtension().lastPathComponent
+            guard hash.count == 64, hash.allSatisfy(\.isHexDigit) else { continue }
+            let data = try Data(contentsOf: url, options: .mappedIfSafe)
+            if data.starts(with: Data("FBC1".utf8)) { continue }
+            if Self.computeHash(data: data) == hash {
+                let sealed = try encryption.encrypt(data: data)
+                try (Data("FBC1".utf8) + sealed).write(to: url, options: .atomic)
+                try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            }
+        }
+    }
+
     /// Stores a payload if it exceeds threshold, returning `blob://<hash>` reference, or nil if <= threshold
     public func storeBlobIfExceedsThreshold(data: Data) throws -> String? {
         guard data.count > Self.blobThresholdBytes else {

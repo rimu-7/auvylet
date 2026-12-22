@@ -26,19 +26,50 @@ struct NotchProgressRecord: Codable, Identifiable, Equatable, Sendable {
         }
     }
 
+    // Double(Int64.max) rounds up to 2^63, so comparing against it inclusively is unsafe.
+    static func wholeBytes(_ value: Double) -> Int64? {
+        guard value.isFinite, value >= 0 else { return nil }
+        return Int64(exactly: value.rounded(.towardZero))
+    }
+
+    var hasValidMeasurements: Bool {
+        if let fraction, !(0...1).contains(fraction) { return false }
+        if let bytesCompleted, bytesCompleted < 0 { return false }
+        if let bytesTotal, bytesTotal < 0 { return false }
+        if let speedBytesPerSec, Self.wholeBytes(speedBytesPerSec) == nil { return false }
+        return true
+    }
+
+    var transferredBytes: Int64? {
+        if let bytesCompleted { return bytesCompleted >= 0 ? bytesCompleted : nil }
+        guard let bytesTotal, bytesTotal >= 0, let fraction, (0...1).contains(fraction) else { return nil }
+        if fraction == 1 { return bytesTotal }
+        return Self.wholeBytes(Double(bytesTotal) * fraction)
+    }
+
+    var formattedPercentage: String? {
+        guard let fraction, (0...1).contains(fraction) else { return nil }
+        return "\(Int(fraction * 100))%"
+    }
+
+    private var formattedSpeed: String? {
+        guard status == "running", let speed = speedBytesPerSec, speed >= 1024,
+              let bytes = Self.wholeBytes(speed) else { return nil }
+        return "\(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))/s"
+    }
+
     var formattedDetailLine: String? {
         var parts: [String] = []
-        if let done = bytesCompleted, let total = bytesTotal, total > 0 {
+        if let done = bytesCompleted, done >= 0, let total = bytesTotal, total > 0 {
             let doneStr = ByteCountFormatter.string(fromByteCount: done, countStyle: .file)
             let totalStr = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
             parts.append("\(doneStr) / \(totalStr)")
         } else if let done = bytesCompleted, done > 0 {
             parts.append("\(ByteCountFormatter.string(fromByteCount: done, countStyle: .file)) transferred")
         }
-        if let speed = speedBytesPerSec, speed >= 1024, status == "running" {
-            let speedStr = ByteCountFormatter.string(fromByteCount: Int64(speed), countStyle: .file)
-            parts.append("\(speedStr)/s")
-            if let done = bytesCompleted, let total = bytesTotal, total > done {
+        if let formattedSpeed, let speed = speedBytesPerSec {
+            parts.append(formattedSpeed)
+            if let done = bytesCompleted, done >= 0, let total = bytesTotal, total > done {
                 let eta = Double(total - done) / speed
                 if eta.isFinite && eta > 1 && eta < 86_400 {
                     parts.append(Self.formatETA(eta))
@@ -52,12 +83,8 @@ struct NotchProgressRecord: Codable, Identifiable, Equatable, Sendable {
     }
 
     var formattedCompactRight: String {
-        let speedStr: String? = {
-            guard let speed = speedBytesPerSec, speed >= 1024, status == "running" else { return nil }
-            return "\(ByteCountFormatter.string(fromByteCount: Int64(speed), countStyle: .file))/s"
-        }()
-        if let fraction {
-            let pct = "\(Int(fraction * 100))%"
+        let speedStr = formattedSpeed
+        if let pct = formattedPercentage {
             return speedStr.map { "\(pct) · \($0)" } ?? pct
         }
         if let done = bytesCompleted, done > 0 {
@@ -79,9 +106,11 @@ struct NotchProgressRecord: Codable, Identifiable, Equatable, Sendable {
     static func decode(_ data: Data) throws -> NotchProgressRecord {
         let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
         let item = try decoder.decode(Self.self, from: data)
-        guard !item.id.isEmpty, !item.title.isEmpty, ["running", "paused", "completed", "failed", "cancelled"].contains(item.status),
-              item.fraction.map({ $0.isFinite && (0...1).contains($0) }) ?? true else {
-            throw NSError(domain: "FluxBarProgress", code: 1, userInfo: [NSLocalizedDescriptionKey: "Progress requires id, title, a valid status and a fraction between 0 and 1 (or null)."])
+        guard !item.id.isEmpty, !item.title.isEmpty, ["running", "paused", "completed", "failed", "cancelled"].contains(item.status) else {
+            throw NSError(domain: "FluxBarProgress", code: 1, userInfo: [NSLocalizedDescriptionKey: "Progress requires an ID, title and valid status."])
+        }
+        guard item.hasValidMeasurements else {
+            throw NSError(domain: "FluxBarProgress", code: 2, userInfo: [NSLocalizedDescriptionKey: "Use a fraction from 0 to 1 and nonnegative byte counts and speeds below 2^63."])
         }
         return item
     }
@@ -99,7 +128,7 @@ enum NotchProgressURLParser {
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
         var params: [String: String] = [:]
         for item in components.queryItems ?? [] {
-            if let value = item.value { params[item.name] = value }
+            params[item.name] = item.value ?? ""
         }
         guard let id = params["id"]?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else { return nil }
         if isTruthy(params["remove"]) || isTruthy(params["clear"]) { return .remove(id: id) }
@@ -113,14 +142,21 @@ enum NotchProgressURLParser {
             status = done ? "completed" : "running"
         }
 
-        let bytesCompleted = (params["received"] ?? params["loaded"]).flatMap(Int64.init).map { max(0, $0) }
-        let bytesTotal = params["total"].flatMap(Int64.init).map { max(0, $0) }
-        let speedBytes = params["speed"].flatMap(Double.init).flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+        let received = params["received"] ?? params["loaded"]
+        let bytesCompleted = received.flatMap(Int64.init)
+        let bytesTotal = params["total"].flatMap(Int64.init)
+        let speedBytes = params["speed"].flatMap(Double.init)
+        // A missing measurement is optional. A malformed one must not replace a valid task.
+        guard received == nil || bytesCompleted != nil,
+              params["total"] == nil || bytesTotal != nil,
+              params["speed"] == nil || speedBytes != nil else { return nil }
 
         var fraction: Double?
-        if let rawFraction = params["fraction"], let parsed = Double(rawFraction), parsed.isFinite {
+        if let rawFraction = params["fraction"] {
+            guard let parsed = Double(rawFraction), parsed.isFinite else { return nil }
             fraction = min(1, max(0, parsed))
-        } else if let rawValue = params["value"] ?? params["percent"], let parsed = Double(rawValue), parsed.isFinite {
+        } else if let rawValue = params["value"] ?? params["percent"] {
+            guard let parsed = Double(rawValue), parsed.isFinite else { return nil }
             fraction = min(1, max(0, parsed / 100.0))
         } else if let doneBytes = bytesCompleted, let totalBytes = bytesTotal, totalBytes > 0 {
             fraction = min(1, max(0, Double(doneBytes) / Double(totalBytes)))
@@ -146,7 +182,7 @@ enum NotchProgressURLParser {
             kind = nil
         }
 
-        return .upsert(NotchProgressRecord(
+        let record = NotchProgressRecord(
             id: id,
             title: title,
             fraction: fraction,
@@ -158,7 +194,9 @@ enum NotchProgressURLParser {
             speedBytesPerSec: speedBytes,
             updatedAt: Date(),
             filePath: (params["filePath"] ?? params["file"])?.nonEmpty
-        ))
+        )
+        guard record.hasValidMeasurements else { return nil }
+        return .upsert(record)
     }
 
     static func safeFilename(for id: String) -> String {
@@ -183,15 +221,25 @@ final class NotchProgressStore: ObservableObject {
     static let shared = NotchProgressStore()
     @Published private(set) var items: [NotchProgressRecord] = []
     @Published private(set) var error: String?
-    @Published var watchDownloads = (UserDefaults.standard.object(forKey: "notch.downloads.watch") as? Bool) ?? true {
+    @Published var watchDownloads: Bool {
         didSet { UserDefaults.standard.set(watchDownloads, forKey: "notch.downloads.watch"); refresh() }
     }
-    let directory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/FluxBar/Progress", isDirectory: true)
+    let directory: URL
     private var timer: Timer?
     private var refreshing = false
     private var hidden = Set<String>()
     private var transientItems: [String: NotchProgressRecord] = [:]
     private var rateHistory: [String: (bytes: Int64, date: Date, smoothed: Double)] = [:]
+
+    init(
+        directory: URL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/FluxBar/Progress", isDirectory: true),
+        watchDownloads: Bool = (UserDefaults.standard.object(forKey: "notch.downloads.watch") as? Bool) ?? true
+    ) {
+        self.directory = directory
+        self.watchDownloads = watchDownloads
+    }
+
     func start() {
         guard timer == nil else { return }
         do { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) } catch { self.error = error.localizedDescription }
@@ -222,8 +270,9 @@ final class NotchProgressStore: ObservableObject {
     }
 
     func setTransient(id: String, title: String, detail: String? = nil, kind: String, fraction: Double? = nil, status: String = "running") {
-        hidden.remove(id)
         let record = NotchProgressRecord(id: id, title: title, fraction: fraction, detail: detail, status: status, kind: kind, updatedAt: Date(), filePath: nil)
+        guard record.hasValidMeasurements else { return }
+        hidden.remove(id)
         transientItems[id] = record
         if let index = items.firstIndex(where: { $0.id == id }) {
             items[index] = record
@@ -349,10 +398,12 @@ final class NotchProgressStore: ObservableObject {
         return records
     }
 
-    func refresh() {
-        guard !refreshing else { return }; refreshing = true
+    @discardableResult
+    func refresh() -> Task<Void, Never>? {
+        guard !refreshing else { return nil }
+        refreshing = true
         let directory = directory; let downloads = watchDownloads
-        Task {
+        return Task {
             let result = await Task.detached(priority: .utility) { () -> ([NotchProgressRecord], String?) in
                 var records: [NotchProgressRecord] = []; var issue: String?
                 do {
@@ -387,10 +438,9 @@ final class NotchProgressStore: ObservableObject {
         }
     }
 
-    private func applySpeed(to record: NotchProgressRecord, now: Date) -> NotchProgressRecord {
+    func applySpeed(to record: NotchProgressRecord, now: Date) -> NotchProgressRecord {
         var updated = record
-        guard record.status == "running",
-              let bytes = record.bytesCompleted ?? (record.fraction.flatMap { f in record.bytesTotal.map { Int64(Double($0) * f) } }) else {
+        guard record.status == "running", let bytes = record.transferredBytes else {
             return updated
         }
         if let prev = rateHistory[record.id] {
@@ -399,6 +449,10 @@ final class NotchProgressStore: ObservableObject {
                 let delta = max(0, bytes - prev.bytes)
                 let instant = Double(delta) / dt
                 let smoothed = prev.smoothed > 0 ? (prev.smoothed * 0.6 + instant * 0.4) : instant
+                guard NotchProgressRecord.wholeBytes(smoothed) != nil else {
+                    rateHistory[record.id] = (bytes, now, 0)
+                    return updated
+                }
                 rateHistory[record.id] = (bytes, now, smoothed)
                 if updated.speedBytesPerSec == nil && smoothed >= 1024 {
                     updated.speedBytesPerSec = smoothed
@@ -550,7 +604,7 @@ struct NotchProgressView: View {
                 if store.items.contains(where: { $0.status != "running" }) {
                     Button("Clear finished", action: store.clearFinished)
                 }
-                Button("Refresh", action: store.refresh)
+                Button("Refresh") { store.refresh() }
             }
             Toggle("Watch browser downloads in Downloads", isOn: $store.watchDownloads)
             if let error = store.error { Text(error).foregroundStyle(.orange).font(.caption) }
@@ -573,7 +627,7 @@ struct NotchProgressView: View {
                                         size: 24
                                     )
                                     Text(item.title).fontWeight(.medium).lineLimit(1); Spacer()
-                                    if let fraction = item.fraction { Text("\(Int(fraction * 100))%").monospacedDigit().foregroundStyle(NotchProgressRing.tint(for: item.resolvedKind)) }
+                                    if let percentage = item.formattedPercentage { Text(percentage).monospacedDigit().foregroundStyle(NotchProgressRing.tint(for: item.resolvedKind)) }
                                     if item.status != "running" { Text(item.status.capitalized).foregroundStyle(item.status == "failed" ? .orange : item.status == "paused" ? .yellow : .mint) }
                                     if !item.id.hasPrefix("download:"), ["running", "paused"].contains(item.status) {
                                         Button { store.togglePause(item.id) } label: {

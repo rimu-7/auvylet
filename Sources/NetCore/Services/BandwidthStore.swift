@@ -6,24 +6,68 @@ import GRDB
 public final class BandwidthStore: @unchecked Sendable {
     public static let shared = BandwidthStore()
 
-    private let dbQueue: DatabaseQueue
-    private let calendar = Calendar.current
+    private struct PeriodKey: Hashable {
+        let type: String // "month" or "day"
+        let key: String
+    }
+
+    private struct PendingTotals {
+        var bytesIn: UInt64 = 0
+        var bytesOut: UInt64 = 0
+        var updatedAt: Date
+    }
+
+    private let dbQueue: DatabaseQueue?
+    private let clock: () -> Date
+    private let zone: () -> TimeZone
     private let dateFormatter: DateFormatter
     private let monthFormatter: DateFormatter
-    private let lock = NSLock()
+    // Strict lock ordering: always acquire ioLock before stateLock when both are needed.
+    private let ioLock = NSLock()
+    private let stateLock = NSLock()
 
-    // In-memory cache for fast, lock-free UI reads
-    private var cachedMonthUsage: BandwidthUsage
-    private var cachedTodayUsage: BandwidthUsage
+    // Protected by ioLock. Pending deltas are added at read time and never cached twice.
+    private var persisted: [String: BandwidthUsage] = [:]
     private var cachedSessionUsage: BandwidthUsage
 
-    // Low-energy batch write buffer (flushes every 5 minutes or on sleep/quit)
-    private var pendingBytesIn: UInt64 = 0
-    private var pendingBytesOut: UInt64 = 0
+    // Period-keyed low-energy batch write buffer (flushes every 5 minutes or on sleep/quit)
+    private var pending: [PeriodKey: PendingTotals] = [:]
     private var lastFlushDate: Date = Date()
+    public enum PersistenceIssue: Equatable, Sendable {
+        case unavailable, read, write(String), reset
+
+        public var message: String {
+            switch self {
+            case .unavailable: return "Usage storage is unavailable. Check disk space and restart Auvylet."
+            case .read: return "Saved usage could not be read. Totals may be incomplete."
+            case .write: return "Usage hasn’t been saved. Keep Auvylet open and retry after checking disk space."
+            case .reset: return "Reset failed. Your usage was kept. Check storage and choose Reset again."
+            }
+        }
+    }
+    private var issue: PersistenceIssue?
     private var lifecycleObservers: [NSObjectProtocol] = []
 
-    public init(databasePath: String? = nil) {
+    /// Optional internal hook for deterministic failure-injection testing.
+    var beforeWriteHook: (() throws -> Void)?
+
+    public var lastPersistenceError: String? {
+        let current = persistenceIssue
+        if case .write(let diagnostic) = current { return diagnostic }
+        return current?.message
+    }
+
+    public var persistenceIssue: PersistenceIssue? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return issue
+    }
+
+    public init(databasePath: String? = nil, clock: @escaping () -> Date = Date.init,
+                timeZone: @escaping () -> TimeZone = { .current }) {
+        self.clock = clock
+        self.zone = timeZone
+        lastFlushDate = clock()
         let path: String
         if let customPath = databasePath {
             path = customPath
@@ -47,8 +91,8 @@ public final class BandwidthStore: @unchecked Sendable {
 
         // Initialize SQLite queue with WAL mode
         do {
-            dbQueue = try DatabaseQueue(path: path, configuration: config)
-            try dbQueue.write { db in
+            let queue = try DatabaseQueue(path: path, configuration: config)
+            try queue.write { db in
                 try db.execute(sql: """
                     CREATE TABLE IF NOT EXISTS bandwidth_records (
                         period_type TEXT NOT NULL,
@@ -60,34 +104,30 @@ public final class BandwidthStore: @unchecked Sendable {
                     );
                 """)
             }
+            dbQueue = queue
         } catch {
-            fatalError("Failed to initialize BandwidthStore database at \(path): \(error)")
+            dbQueue = nil
+            issue = .unavailable
         }
 
-        let df = DateFormatter()
-        df.dateFormat = "yyyy-MM-dd"
-        df.timeZone = TimeZone.current
-        self.dateFormatter = df
-
-        let mf = DateFormatter()
-        mf.dateFormat = "yyyy-MM"
-        mf.timeZone = TimeZone.current
-        self.monthFormatter = mf
-
-        let now = Date()
-        let monthKey = mf.string(from: now)
-        let dayKey = df.string(from: now)
-
-        self.cachedMonthUsage = BandwidthUsage(periodType: "month", periodKey: monthKey)
-        self.cachedTodayUsage = BandwidthUsage(periodType: "day", periodKey: dayKey)
-        self.cachedSessionUsage = BandwidthUsage(periodType: "session", periodKey: "session")
-
-        // Load initial values from DB
-        reloadInitialStats(now: now)
+        dateFormatter = DateFormatter()
+        monthFormatter = DateFormatter()
+        for formatter in [dateFormatter, monthFormatter] {
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.calendar = Calendar(identifier: .gregorian)
+            formatter.timeZone = timeZone()
+        }
+        dateFormatter.dateFormat = "yyyy-MM-dd"
+        monthFormatter.dateFormat = "yyyy-MM"
+        cachedSessionUsage = BandwidthUsage(periodType: "session", periodKey: "session")
         setupLifecycleObservers()
     }
 
     deinit {
+        for observer in lifecycleObservers {
+            NotificationCenter.default.removeObserver(observer)
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        }
         flushToDisk()
     }
 
@@ -111,170 +151,215 @@ public final class BandwidthStore: @unchecked Sendable {
         lifecycleObservers = [termObs, sleepObs]
     }
 
-    private func reloadInitialStats(now: Date) {
-        let monthKey = monthFormatter.string(from: now)
-        let dayKey = dateFormatter.string(from: now)
-
-        try? dbQueue.read { db in
-            if let row = try Row.fetchOne(db, sql: "SELECT bytes_in, bytes_out, updated_at FROM bandwidth_records WHERE period_type = 'month' AND period_key = ?", arguments: [monthKey]) {
-                let bi: Int64 = row["bytes_in"]
-                let bo: Int64 = row["bytes_out"]
-                let ts: Double = row["updated_at"]
-                self.cachedMonthUsage = BandwidthUsage(
-                    periodType: "month",
-                    periodKey: monthKey,
-                    bytesIn: UInt64(max(0, bi)),
-                    bytesOut: UInt64(max(0, bo)),
-                    updatedAt: Date(timeIntervalSince1970: ts)
-                )
-            }
-
-            if let row = try Row.fetchOne(db, sql: "SELECT bytes_in, bytes_out, updated_at FROM bandwidth_records WHERE period_type = 'day' AND period_key = ?", arguments: [dayKey]) {
-                let bi: Int64 = row["bytes_in"]
-                let bo: Int64 = row["bytes_out"]
-                let ts: Double = row["updated_at"]
-                self.cachedTodayUsage = BandwidthUsage(
-                    periodType: "day",
-                    periodKey: dayKey,
-                    bytesIn: UInt64(max(0, bi)),
-                    bytesOut: UInt64(max(0, bo)),
-                    updatedAt: Date(timeIntervalSince1970: ts)
-                )
-            }
-        }
+    /// Computes month and day keys using the current system timezone. Caller must hold stateLock.
+    private func periodKeys(for date: Date) -> (month: String, day: String) {
+        let tz = zone()
+        if dateFormatter.timeZone != tz { dateFormatter.timeZone = tz }
+        if monthFormatter.timeZone != tz { monthFormatter.timeZone = tz }
+        return (monthFormatter.string(from: date), dateFormatter.string(from: date))
     }
 
-    /// Records transferred bytes into monthly, daily, and session totals.
+    private static func saturatingAdd(_ lhs: UInt64, _ rhs: UInt64) -> UInt64 {
+        let (sum, overflow) = lhs.addingReportingOverflow(rhs)
+        return overflow ? UInt64.max : sum
+    }
+
+    /// Records transferred bytes into monthly, daily, and session totals keyed to `date`.
     /// Accumulates in RAM and flushes to SQLite every 5 minutes to prevent waking disk I/O.
     public func recordTransfer(bytesIn: UInt64, bytesOut: UInt64, date: Date = Date()) {
         guard bytesIn > 0 || bytesOut > 0 else { return }
 
-        let monthKey = monthFormatter.string(from: date)
-        let dayKey = dateFormatter.string(from: date)
+        stateLock.lock()
+        let keys = periodKeys(for: date)
 
-        lock.lock()
         // Update in-memory session usage
-        cachedSessionUsage.bytesIn += bytesIn
-        cachedSessionUsage.bytesOut += bytesOut
+        cachedSessionUsage.bytesIn = Self.saturatingAdd(cachedSessionUsage.bytesIn, bytesIn)
+        cachedSessionUsage.bytesOut = Self.saturatingAdd(cachedSessionUsage.bytesOut, bytesOut)
         cachedSessionUsage.updatedAt = date
 
-        // Check for month rollover
-        if cachedMonthUsage.periodKey != monthKey {
-            cachedMonthUsage = BandwidthUsage(periodType: "month", periodKey: monthKey)
+        // Accumulate into period-specific pending buffers so delayed flushes keep the original period.
+        for periodKey in [PeriodKey(type: "month", key: keys.month), PeriodKey(type: "day", key: keys.day)] {
+            var totals = pending[periodKey] ?? PendingTotals(updatedAt: date)
+            totals.bytesIn = Self.saturatingAdd(totals.bytesIn, bytesIn)
+            totals.bytesOut = Self.saturatingAdd(totals.bytesOut, bytesOut)
+            if date > totals.updatedAt { totals.updatedAt = date }
+            pending[periodKey] = totals
         }
-        cachedMonthUsage.bytesIn += bytesIn
-        cachedMonthUsage.bytesOut += bytesOut
-        cachedMonthUsage.updatedAt = date
 
-        // Check for day rollover
-        if cachedTodayUsage.periodKey != dayKey {
-            cachedTodayUsage = BandwidthUsage(periodType: "day", periodKey: dayKey)
-        }
-        cachedTodayUsage.bytesIn += bytesIn
-        cachedTodayUsage.bytesOut += bytesOut
-        cachedTodayUsage.updatedAt = date
+        let shouldFlush = clock().timeIntervalSince(lastFlushDate) >= 300 // 5 minutes
+        stateLock.unlock()
 
-        // Accumulate pending batch for disk write
-        pendingBytesIn += bytesIn
-        pendingBytesOut += bytesOut
-        let shouldFlush = date.timeIntervalSince(lastFlushDate) >= 300 // 5 minutes
-        lock.unlock()
-
-        if shouldFlush {
-            flushToDisk()
+        if shouldFlush, ioLock.try() {
+            defer { ioLock.unlock() }
+            _ = flushLocked()
         }
     }
 
-    /// Flushes accumulated byte counters into SQLite database in a single batch
-    public func flushToDisk() {
-        lock.lock()
-        guard pendingBytesIn > 0 || pendingBytesOut > 0 else {
-            lock.unlock()
-            return
+    /// Flushes accumulated period-keyed byte counters into SQLite in a single transaction.
+    /// Retains the pending batch on failure so the next flush retries exactly once.
+    @discardableResult
+    public func flushToDisk() -> Bool {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+
+        return flushLocked()
+    }
+
+    private func flushLocked() -> Bool {
+        stateLock.lock()
+        let batch = pending
+        stateLock.unlock()
+
+        guard let dbQueue else { return false }
+        guard !batch.isEmpty else { return true }
+
+        do {
+            try beforeWriteHook?()
+            let sorted = batch.sorted {
+                if $0.key.type != $1.key.type { return $0.key.type < $1.key.type }
+                return $0.key.key < $1.key.key
+            }
+            try dbQueue.write { db in
+                for (period, totals) in sorted {
+                    let inInt = Int64(min(totals.bytesIn, UInt64(Int64.max)))
+                    let outInt = Int64(min(totals.bytesOut, UInt64(Int64.max)))
+                    let ts = totals.updatedAt.timeIntervalSince1970
+                    try db.execute(
+                        sql: """
+                        INSERT INTO bandwidth_records (period_type, period_key, bytes_in, bytes_out, updated_at)
+                        VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT(period_type, period_key) DO UPDATE SET
+                            bytes_in = min(9223372036854775807, bytes_in + excluded.bytes_in),
+                            bytes_out = min(9223372036854775807, bytes_out + excluded.bytes_out),
+                            updated_at = max(updated_at, excluded.updated_at);
+                        """,
+                        arguments: [period.type, period.key, inInt, outInt, ts]
+                    )
+                }
+            }
+
+            persisted.removeAll()
+            stateLock.lock()
+            discardCommitted(batch)
+            lastFlushDate = clock()
+            issue = nil
+            stateLock.unlock()
+            return true
+        } catch {
+            stateLock.lock()
+            lastFlushDate = clock() // Keep automatic retries at the normal interval.
+            issue = .write(error.localizedDescription)
+            stateLock.unlock()
+            NSLog("Auvylet BandwidthStore failed to flush usage: %@", error.localizedDescription)
+            return false
         }
-        let toFlushIn = pendingBytesIn
-        let toFlushOut = pendingBytesOut
-        pendingBytesIn = 0
-        pendingBytesOut = 0
-        let date = Date()
-        lastFlushDate = date
-        let monthKey = monthFormatter.string(from: date)
-        let dayKey = dateFormatter.string(from: date)
-        lock.unlock()
+    }
 
-        let inInt = Int64(min(toFlushIn, UInt64(Int64.max)))
-        let outInt = Int64(min(toFlushOut, UInt64(Int64.max)))
-        let ts = date.timeIntervalSince1970
-
-        try? dbQueue.write { db in
-            try db.execute(
-                sql: """
-                INSERT INTO bandwidth_records (period_type, period_key, bytes_in, bytes_out, updated_at)
-                VALUES ('month', ?, ?, ?, ?)
-                ON CONFLICT(period_type, period_key) DO UPDATE SET
-                    bytes_in = bytes_in + excluded.bytes_in,
-                    bytes_out = bytes_out + excluded.bytes_out,
-                    updated_at = excluded.updated_at;
-
-                INSERT INTO bandwidth_records (period_type, period_key, bytes_in, bytes_out, updated_at)
-                VALUES ('day', ?, ?, ?, ?)
-                ON CONFLICT(period_type, period_key) DO UPDATE SET
-                    bytes_in = bytes_in + excluded.bytes_in,
-                    bytes_out = bytes_out + excluded.bytes_out,
-                    updated_at = excluded.updated_at;
-                """,
-                arguments: [monthKey, inInt, outInt, ts, dayKey, inInt, outInt, ts]
-            )
+    // Called under stateLock after SQL commits. Preserve arrivals during I/O.
+    private func discardCommitted(_ snapshot: [PeriodKey: PendingTotals]) {
+        for (period, old) in snapshot {
+            guard var current = pending[period] else { continue }
+            current.bytesIn -= min(current.bytesIn, old.bytesIn)
+            current.bytesOut -= min(current.bytesOut, old.bytesOut)
+            pending[period] = current.bytesIn == 0 && current.bytesOut == 0 ? nil : current
         }
     }
 
-    public func getCurrentMonthUsage() -> BandwidthUsage {
-        lock.lock()
-        defer { lock.unlock() }
-        return cachedMonthUsage
+    private func currentUsage(_ type: String) -> BandwidthUsage {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        stateLock.lock()
+        let keys = periodKeys(for: clock())
+        let key = PeriodKey(type: type, key: type == "day" ? keys.day : keys.month)
+        stateLock.unlock()
+
+        var value = BandwidthUsage(periodType: type, periodKey: key.key)
+        if let cached = persisted[type], cached.periodKey == key.key {
+            value = cached
+        } else if let dbQueue {
+            do {
+                try dbQueue.read { db in
+                    if let row = try Row.fetchOne(db, sql: """
+                        SELECT bytes_in, bytes_out, updated_at FROM bandwidth_records
+                        WHERE period_type = ? AND period_key = ?
+                        """, arguments: [type, key.key]) {
+                        value.bytesIn = UInt64(clamping: row["bytes_in"] as Int64)
+                        value.bytesOut = UInt64(clamping: row["bytes_out"] as Int64)
+                        value.updatedAt = Date(timeIntervalSince1970: row["updated_at"])
+                    }
+                }
+                persisted[type] = value
+                stateLock.lock()
+                if issue == .read && persisted.count == 2 { issue = nil }
+                stateLock.unlock()
+            } catch {
+                persisted[type] = nil
+                stateLock.lock()
+                issue = issue ?? .read
+                stateLock.unlock()
+            }
+        }
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if let delta = pending[key] {
+            value.bytesIn = Self.saturatingAdd(value.bytesIn, delta.bytesIn)
+            value.bytesOut = Self.saturatingAdd(value.bytesOut, delta.bytesOut)
+            value.updatedAt = delta.updatedAt
+        }
+        return value
     }
 
-    public func getTodayUsage() -> BandwidthUsage {
-        lock.lock()
-        defer { lock.unlock() }
-        return cachedTodayUsage
-    }
+    public func getCurrentMonthUsage() -> BandwidthUsage { currentUsage("month") }
+    public func getTodayUsage() -> BandwidthUsage { currentUsage("day") }
 
     public func getSessionUsage() -> BandwidthUsage {
-        lock.lock()
-        defer { lock.unlock() }
+        stateLock.lock()
+        defer { stateLock.unlock() }
         return cachedSessionUsage
     }
 
-    /// Resets the bandwidth counters for the current month.
-    public func resetCurrentMonthUsage() {
-        let monthKey = monthFormatter.string(from: Date())
-        lock.lock()
-        cachedMonthUsage = BandwidthUsage(periodType: "month", periodKey: monthKey, bytesIn: 0, bytesOut: 0, updatedAt: Date())
-        lock.unlock()
+    @discardableResult
+    public func resetCurrentMonthUsage() -> Bool { reset(all: false) }
 
-        try? dbQueue.write { db in
-            try db.execute(
-                sql: "UPDATE bandwidth_records SET bytes_in = 0, bytes_out = 0, updated_at = ? WHERE period_type = 'month' AND period_key = ?",
-                arguments: [Date().timeIntervalSince1970, monthKey]
-            )
-        }
-    }
+    @discardableResult
+    public func resetAllStatistics() -> Bool { reset(all: true) }
 
-    /// Resets all historical bandwidth statistics.
-    public func resetAllStatistics() {
-        let now = Date()
-        let monthKey = monthFormatter.string(from: now)
-        let dayKey = dateFormatter.string(from: now)
+    private func reset(all: Bool) -> Bool {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        guard let dbQueue else { return false }
+        stateLock.lock()
+        let month = PeriodKey(type: "month", key: periodKeys(for: clock()).month)
+        let batch = all ? pending : pending.filter { $0.key == month }
+        let session = cachedSessionUsage
+        stateLock.unlock()
 
-        lock.lock()
-        cachedMonthUsage = BandwidthUsage(periodType: "month", periodKey: monthKey)
-        cachedTodayUsage = BandwidthUsage(periodType: "day", periodKey: dayKey)
-        cachedSessionUsage = BandwidthUsage(periodType: "session", periodKey: "session")
-        lock.unlock()
-
-        try? dbQueue.write { db in
-            try db.execute(sql: "DELETE FROM bandwidth_records;")
+        do {
+            try beforeWriteHook?()
+            try dbQueue.write { db in
+                if all {
+                    try db.execute(sql: "DELETE FROM bandwidth_records")
+                } else {
+                    try db.execute(sql: "DELETE FROM bandwidth_records WHERE period_type = 'month' AND period_key = ?",
+                                   arguments: [month.key])
+                }
+            }
+            persisted.removeAll()
+            stateLock.lock()
+            discardCommitted(batch)
+            if all {
+                cachedSessionUsage.bytesIn -= session.bytesIn
+                cachedSessionUsage.bytesOut -= session.bytesOut
+                cachedSessionUsage.updatedAt = clock()
+            }
+            issue = nil
+            stateLock.unlock()
+            return true
+        } catch {
+            stateLock.lock()
+            issue = .reset
+            stateLock.unlock()
+            return false
         }
     }
 }

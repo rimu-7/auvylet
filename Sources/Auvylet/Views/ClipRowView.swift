@@ -26,14 +26,14 @@ public struct ClipRowView: View {
             if let filename = item.thumbnailFilename { ClipThumbnail(filename: filename).frame(width: 34, height: 34).clipShape(RoundedRectangle(cornerRadius: 9)) }
             else { FluxIconBadge(symbol: type.symbol, tint: type.tint, size: 32) }
             VStack(alignment: .leading, spacing: 8) {
-                Text(item.previewText).font(item.isCodeSnippet ? .system(size: 11.5, design: .monospaced) : .system(size: 12.5))
+                Text(item.previewText).font(item.isCodeSnippet ? .system(size: 12, design: .monospaced) : .system(size: 13))
                     .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
                 HStack(spacing: 7) {
-                    Text(type.title).font(.system(size: 9, weight: .medium)).foregroundStyle(FluxPalette.ink(type.tint, scheme: scheme))
-                    Text(ClipFormatting.bytes(item.byteSize)).font(.system(size: 9.5, design: .monospaced)).fluxNumeric()
-                        .padding(.horizontal, 5).padding(.vertical, 2).background(.primary.opacity(0.045), in: Capsule())
+                    Text(type.title).font(.system(size: 11, weight: .medium)).foregroundStyle(FluxPalette.ink(type.tint, scheme: scheme))
+                    Text(ClipFormatting.bytes(item.byteSize)).font(.system(size: 11, design: .monospaced)).fluxNumeric()
+                        .padding(.horizontal, 6).padding(.vertical, 2).background(.primary.opacity(0.05), in: Capsule())
                     Spacer(minLength: 0)
-                    Text(item.relativeTimeText).font(.system(size: 9.5)).lineLimit(1)
+                    Text(item.relativeTimeText).font(.system(size: 11)).lineLimit(1)
                 }.foregroundStyle(.secondary)
             }.contentShape(Rectangle()).onTapGesture(perform: onSelect)
             VStack(spacing: 8) {
@@ -43,8 +43,8 @@ public struct ClipRowView: View {
                         Button(action: onCopy) { Image(systemName: isCopied ? "checkmark" : "doc.on.doc") }.help("Copy clip")
                         Button(action: onTogglePin) { Image(systemName: item.isPinned ? "pin.slash" : "pin") }.help(item.isPinned ? "Unpin clip" : "Pin clip")
                         Button(role: .destructive, action: onDelete) { Image(systemName: "trash") }.help("Delete clip")
-                    }.font(.system(size: 10)).buttonStyle(.borderless)
-                } else if let quickIndex { Text("⌘\(quickIndex)").font(.system(size: 9)).foregroundStyle(.tertiary) }
+                    }.font(.system(size: 11.5)).buttonStyle(.borderless)
+                } else if let quickIndex { Text("⌘\(quickIndex)").font(.system(size: 11)).foregroundStyle(.tertiary) }
             }.frame(width: 58, alignment: .trailing)
         }.padding(.horizontal, 11).padding(.vertical, 12)
             .background(isSelected ? FluxPalette.crystal.opacity(0.085) : hovered ? Color.primary.opacity(0.035) : .clear, in: RoundedRectangle(cornerRadius: 12))

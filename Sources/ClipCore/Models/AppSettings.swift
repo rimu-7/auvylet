@@ -23,6 +23,10 @@ public struct AppSettings: Codable, FetchableRecord, PersistableRecord, TableRec
     public var showDockWhenOpen: Bool = true
     public var showClipboardModule: Bool = true
     public var showNetworkModule: Bool = true
+    public var networkMeterVisible: Bool {
+        get { showInMenuBar && showNetworkModule }
+        set { showInMenuBar = newValue; showNetworkModule = newValue }
+    }
     public var showBatteryModule: Bool = true
     public var showCaffeineModule: Bool = true
     public var moduleOrder: String = "Clipboard,Battery,Speed,Caffeine"

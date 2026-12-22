@@ -10,6 +10,7 @@ public struct NoAutoFillSearchField: NSViewRepresentable {
     public var onArrowDown: (() -> Void)?
     public var onArrowUp: (() -> Void)?
     public var onEscape: (() -> Void)?
+    public var onFocusChange: ((Bool) -> Void)?
 
     public init(
         placeholder: String = "Search clips (FTS5)...",
@@ -17,7 +18,8 @@ public struct NoAutoFillSearchField: NSViewRepresentable {
         onSubmit: (() -> Void)? = nil,
         onArrowDown: (() -> Void)? = nil,
         onArrowUp: (() -> Void)? = nil,
-        onEscape: (() -> Void)? = nil
+        onEscape: (() -> Void)? = nil,
+        onFocusChange: ((Bool) -> Void)? = nil
     ) {
         self.placeholder = placeholder
         self._text = text
@@ -25,6 +27,7 @@ public struct NoAutoFillSearchField: NSViewRepresentable {
         self.onArrowDown = onArrowDown
         self.onArrowUp = onArrowUp
         self.onEscape = onEscape
+        self.onFocusChange = onFocusChange
     }
 
     public func makeCoordinator() -> Coordinator {
@@ -36,13 +39,15 @@ public struct NoAutoFillSearchField: NSViewRepresentable {
         textField.isBordered = false
         textField.drawsBackground = false
         textField.focusRingType = .none
-        textField.font = NSFont.systemFont(ofSize: 12.5)
+        textField.font = NSFont.systemFont(ofSize: 13)
         textField.textColor = .labelColor
         textField.placeholderString = placeholder
+        textField.setAccessibilityLabel(placeholder)
         textField.isEditable = true
         textField.isSelectable = true
         textField.delegate = context.coordinator
         textField.allowsCharacterPickerTouchBarItem = false
+        textField.onFocusChange = onFocusChange
 
         // Disable completion and AutoFill
         textField.isAutomaticTextCompletionEnabled = false
@@ -56,6 +61,7 @@ public struct NoAutoFillSearchField: NSViewRepresentable {
     }
 
     public func updateNSView(_ nsView: NoAutoFillNSTextField, context: Context) {
+        context.coordinator.parent = self
         if nsView.stringValue != text {
             nsView.stringValue = text
         }
@@ -72,6 +78,14 @@ public struct NoAutoFillSearchField: NSViewRepresentable {
         public func controlTextDidChange(_ obj: Notification) {
             guard let field = obj.object as? NSTextField else { return }
             parent.text = field.stringValue
+        }
+
+        public func controlTextDidBeginEditing(_ obj: Notification) {
+            parent.onFocusChange?(true)
+        }
+
+        public func controlTextDidEndEditing(_ obj: Notification) {
+            parent.onFocusChange?(false)
         }
 
         public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
@@ -123,10 +137,24 @@ public struct NoAutoFillSearchField: NSViewRepresentable {
 }
 
 public final class NoAutoFillNSTextField: NSTextField {
+    var onFocusChange: ((Bool) -> Void)?
+
     @available(macOS 11.0, *)
     public override var contentType: NSTextContentType? {
         get { nil }
         set { }
+    }
+
+    public override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted { onFocusChange?(true) }
+        return accepted
+    }
+
+    public override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned { onFocusChange?(false) }
+        return resigned
     }
 
     public override func viewDidMoveToWindow() {

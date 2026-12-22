@@ -56,7 +56,7 @@ struct ClipListCommand: ParsableCommand {
     var json: Bool = false
 
     func run() throws {
-        let db = DatabaseManager.shared
+        let db = try DatabaseManager.available()
         let query = search ?? ""
         guard (1...10_000).contains(limit) else { throw ValidationError("Limit must be between 1 and 10000.") }
         let clips = try db.listClips(ClipQuery(pinned: pinned, search: query), limit: limit)
@@ -108,7 +108,7 @@ struct ClipGetCommand: ParsableCommand {
     var json: Bool = false
 
     func run() throws {
-        let db = DatabaseManager.shared
+        let db = try DatabaseManager.available()
         guard let clip = try db.fetchClip(id: id) else {
             throw CLIError("Clip #\(id) not found.")
         }
@@ -135,7 +135,7 @@ struct ClipCopyCommand: ParsableCommand {
     var target: String
 
     func run() throws {
-        let db = DatabaseManager.shared
+        let db = try DatabaseManager.available()
 
         if let id = Int64(target.replacingOccurrences(of: "#", with: "")),
            let clip = try db.fetchClip(id: id) {
@@ -161,7 +161,7 @@ struct ClipPasteCommand: ParsableCommand {
     var id: Int64?
 
     func run() throws {
-        let db = DatabaseManager.shared
+        let db = try DatabaseManager.available()
 
         if let clipId = id {
             guard let clip = try db.fetchClip(id: clipId) else {
@@ -186,7 +186,7 @@ struct ClipClearCommand: ParsableCommand {
     var all: Bool = false
 
     func run() throws {
-        let db = DatabaseManager.shared
+        let db = try DatabaseManager.available()
         if all {
             try db.deleteAllClips()
             print("✅ Cleared all clipboard history including pinned items.")
@@ -201,7 +201,7 @@ struct ClipStatsCommand: ParsableCommand {
     static let configuration = CommandConfiguration(commandName: "stats", abstract: "Display clipboard database and blob statistics")
 
     func run() throws {
-        let db = DatabaseManager.shared
+        let db = try DatabaseManager.available()
         let stats = try db.getDatabaseStats()
         let blobSize = ClipBlobManager.shared.totalBlobsSizeBytes
         let formatter = ByteCountFormatter()
@@ -689,7 +689,7 @@ struct ClipPruneCommand: ParsableCommand {
         guard largerThan.isFinite, largerThan >= 0, largerThan * 1_000_000 < Double(Int64.max) else { throw ValidationError("Use a nonnegative finite MB threshold.") }
         let clipType = type.flatMap(ClipType.init(rawValue:))
         if type != nil && clipType == nil { throw ValidationError("Unknown clip type. Use text, link, code, color, image or file.") }
-        let db = DatabaseManager.shared
+        let db = try DatabaseManager.available()
         let selection = try db.selectClips(ClipQuery(type: clipType), largerThan: Int64(largerThan * 1_000_000))
         if dryRun { print("\(selection.count) unpinned clips · \(ClipFormatting.bytes(selection.values.reduce(0, +))) match."); return }
         let freed = try db.deleteClips(ids: Set(selection.keys))

@@ -33,11 +33,13 @@ final class ControlCenterController: NSObject, NSWindowDelegate {
             window.setFrameAutosaveName("FluxBarControlCenter")
             window.center()
             self.window = window
-            settingsSubscription = ClipBarViewModel.shared.$settings.sink { _ in
-                NSApp.setActivationPolicy(.accessory)
-            }
+            settingsSubscription = ClipBarViewModel.shared.$settings
+                .map(\.showDockWhenOpen)
+                .removeDuplicates()
+                .sink { enabled in
+                    NSApp.setActivationPolicy(enabled ? .regular : .accessory)
+                }
         }
-        NSApp.setActivationPolicy(.accessory)
         resumeContent()
         NSApp.activate(ignoringOtherApps: true)
         if let window, window.frame.width < 960 || window.frame.height < 680 { window.setContentSize(NSSize(width: 1180, height: 820)) }

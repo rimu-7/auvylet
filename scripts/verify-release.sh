@@ -10,6 +10,10 @@ bash "$ROOT/scripts/check-release.sh"
 bash "$ROOT/scripts/verify-app.sh" "$APP"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")" = "$VERSION"
 test "$("$APP/Contents/MacOS/auvylet-cli" --version)" = "$VERSION"
+test "$("$APP/Contents/MacOS/clip" --version)" = "$VERSION"
+for browser in chromium firefox; do
+  diff -qr -x .DS_Store "$ROOT/Resources/BrowserMedia/$browser" "$APP/Contents/Resources/BrowserMedia/$browser"
+done
 if [ "${UNIVERSAL:-0}" = 1 ]; then
   for binary in Auvylet auvylet-cli clip com.fluxbar.powerd auvylet-browser-host; do
     ARCHS="$(lipo -archs "$APP/Contents/MacOS/$binary")"

@@ -124,6 +124,7 @@ struct NetworkControlView: View {
                             Spacer()
                             Text("\(telemetry.samples.count) live sample\(telemetry.samples.count == 1 ? "" : "s")").fluxNumeric()
                         }.font(.caption2).foregroundStyle(.secondary)
+                        NetworkPersistenceNotice(speed: speed)
                         if let error = speed.samplingError { Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(FluxPalette.amber) }
                     }
                 }
@@ -139,7 +140,7 @@ struct NetworkControlView: View {
                             Toggle("Network monitoring", isOn: fluxSetting(\.isSpeedMeterEnabled)).labelsHidden().toggleStyle(.switch).tint(FluxPalette.network)
                         }
                         Divider().opacity(0.4)
-                        FluxSettingsRow("Show network speed in the menu bar") { Toggle("Network menu bar item", isOn: fluxSetting(\.showNetworkModule)).labelsHidden().toggleStyle(.switch).tint(FluxPalette.network) }
+                        FluxSettingsRow("Show network speed in the menu bar") { Toggle("Network menu bar item", isOn: fluxSetting(\.networkMeterVisible)).labelsHidden().toggleStyle(.switch).tint(FluxPalette.network) }
                         FluxSettingsRow("Refresh interval") {
                             Picker("Refresh interval", selection: fluxSetting(\.networkRefreshSeconds)) {
                                 Text("1s").tag(1.0); Text("2s").tag(2.0); Text("5s").tag(5.0); Text("10s").tag(10.0)

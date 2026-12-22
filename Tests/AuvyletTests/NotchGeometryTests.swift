@@ -22,4 +22,10 @@ struct NotchGeometryTests {
         #expect(geometry.restingSize.height >= 32)
         #expect(geometry.screenFrame.contains(geometry.frame(for: geometry.expandedSize)))
     }
+
+    @Test func expandedSizeIsConstantAcrossAllTabs() {
+        let geometry = NotchGeometry(screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900), cameraWidth: 180, topInset: 32)
+        let sizes = Set(NotchTab.allCases.map { "\(Int(geometry.expandedSize(for: $0).width))x\(Int(geometry.expandedSize(for: $0).height))" })
+        #expect(sizes.count == 1)
+    }
 }

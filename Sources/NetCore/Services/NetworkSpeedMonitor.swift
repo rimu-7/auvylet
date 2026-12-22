@@ -13,6 +13,7 @@ public final class NetworkSpeedMonitor: ObservableObject, @unchecked Sendable {
     @Published public private(set) var sessionUsage: BandwidthUsage
     @Published public private(set) var interfaceInfo = NetworkInterfaceInfo()
     @Published public private(set) var samplingError: String?
+    @Published public private(set) var persistenceError: BandwidthStore.PersistenceIssue?
 
     private let pathMonitor = NWPathMonitor()
     private let samplerQueue = DispatchQueue(label: "com.fluxbar.network-sampler", qos: .utility)
@@ -39,6 +40,7 @@ public final class NetworkSpeedMonitor: ObservableObject, @unchecked Sendable {
         monthUsage = bandwidthStore.getCurrentMonthUsage()
         todayUsage = bandwidthStore.getTodayUsage()
         sessionUsage = bandwidthStore.getSessionUsage()
+        persistenceError = bandwidthStore.persistenceIssue
         samplerQueue.setSpecific(key: queueKey, value: true)
         setupObservers()
         pathMonitor.pathUpdateHandler = { [weak self] path in
@@ -108,6 +110,11 @@ public final class NetworkSpeedMonitor: ObservableObject, @unchecked Sendable {
     }
 
     private func setupObservers() {
+        for event in [Notification.Name.NSCalendarDayChanged, NSNotification.Name.NSSystemTimeZoneDidChange] {
+            observers.append(NotificationCenter.default.addObserver(forName: event, object: nil, queue: nil) { [weak self] _ in
+                self?.samplerQueue.async { [weak self] in self?.publishUsage() }
+            })
+        }
         let center = NSWorkspace.shared.notificationCenter
         for (name, system, sleeping) in [
             (NSWorkspace.willSleepNotification, true, true),
@@ -187,7 +194,9 @@ public final class NetworkSpeedMonitor: ObservableObject, @unchecked Sendable {
         let month = bandwidthStore.getCurrentMonthUsage()
         let today = bandwidthStore.getTodayUsage()
         let session = bandwidthStore.getSessionUsage()
+        let issue = bandwidthStore.persistenceIssue
         DispatchQueue.main.async { [weak self] in
+            self?.persistenceError = issue
             self?.monthUsage = month; self?.todayUsage = today; self?.sessionUsage = session
         }
     }
@@ -200,12 +209,26 @@ public final class NetworkSpeedMonitor: ObservableObject, @unchecked Sendable {
         if DispatchQueue.getSpecific(key: queueKey) == true { stop() } else { samplerQueue.sync(execute: stop) }
         pathMonitor.cancel()
     }
-    public func resetCurrentMonthUsage() {
-        bandwidthStore.resetCurrentMonthUsage()
-        samplerQueue.async { [weak self] in self?.publishUsage() }
+    public func resetCurrentMonthUsage() { reset(all: false) }
+    public func resetAllStatistics() { reset(all: true) }
+
+    private func reset(all: Bool) {
+        samplerQueue.async { [weak self] in
+            guard let self else { return }
+            if self.enabled && self.isConnected && !self.systemSleeping && !self.screenSleeping {
+                self.sampleNetworkSpeed()
+            }
+            if all { self.bandwidthStore.resetAllStatistics() }
+            else { self.bandwidthStore.resetCurrentMonthUsage() }
+            self.publishUsage()
+        }
     }
-    public func resetAllStatistics() {
-        bandwidthStore.resetAllStatistics()
-        samplerQueue.async { [weak self] in self?.publishUsage() }
+
+    public func retryPersistence() {
+        samplerQueue.async { [weak self] in
+            guard let self else { return }
+            self.bandwidthStore.flushToDisk()
+            self.publishUsage()
+        }
     }
 }

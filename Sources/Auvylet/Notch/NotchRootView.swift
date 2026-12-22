@@ -8,7 +8,6 @@ struct NotchRootView: View {
     @ObservedObject private var caffeine = CaffeineManager.shared
     @ObservedObject private var timer = NotchTimerService.shared
     @ObservedObject private var battery = BatteryViewModel.shared
-    @ObservedObject private var notifications = NotchNotificationStore.shared
     @ObservedObject private var system = NotchSystemMonitor.shared
     @ObservedObject private var progress = NotchProgressStore.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -18,20 +17,18 @@ struct NotchRootView: View {
         GeometryReader { geo in
             VStack(spacing: 0) {
                 compactHeader.frame(height: max(28, controller.geometry.topInset))
-                if let banner = notifications.banner {
-                    notificationBanner(banner)
-                } else if system.hud != nil {
+                if system.hud != nil {
                     NotchVolumeHUD().padding(.horizontal, 24).frame(height: 50)
                 }
                 if controller.expanded {
-                    navigation
+                    WorkspaceNavigation(selectedTab: $controller.selectedTab)
                     Divider().overlay(Color.white.opacity(0.06)).padding(.horizontal, 24)
                     content
                         .id(controller.selectedTab)
                         .transition(.opacity)
                         .frame(width: geo.size.width, alignment: .topLeading)
                         .frame(maxHeight: .infinity, alignment: .topLeading)
-                        .padding(.top, 14)
+                        .padding(.top, 8)
                         .clipped()
                 }
             }
@@ -39,14 +36,10 @@ struct NotchRootView: View {
             .clipped()
             .background(
                 ZStack {
-                    Color.black
                     if controller.expanded {
-                        RadialGradient(
-                            colors: [controller.selectedTab.accent.opacity(0.14), .clear],
-                            center: .top,
-                            startRadius: 10,
-                            endRadius: 380
-                        )
+                        WorkspaceBackdrop(notch: true)
+                    } else {
+                        Color.black
                     }
                     if dropping {
                         Color.indigo.opacity(0.18)
@@ -59,8 +52,8 @@ struct NotchRootView: View {
                     .stroke(
                         LinearGradient(
                             colors: [
-                                controller.expanded ? controller.selectedTab.accent.opacity(0.28) : .white.opacity(0.12),
-                                .white.opacity(0.06)
+                                controller.expanded ? Color.white.opacity(0.27) : .white.opacity(0.10),
+                                .white.opacity(0.05)
                             ],
                             startPoint: .top,
                             endPoint: .bottom
@@ -71,8 +64,7 @@ struct NotchRootView: View {
             .preferredColorScheme(.dark)
             .ignoresSafeArea()
             .tint(.mint)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: controller.selectedTab)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: notifications.banner?.id)
+            .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86), value: controller.selectedTab)
             .onDrop(of: [UTType.fileURL.identifier], isTargeted: $dropping) { providers in
                 controller.open(.shelf)
                 return NotchShelfStore.shared.receive(providers)
@@ -98,7 +90,7 @@ struct NotchRootView: View {
                             HStack(spacing: 6) {
                                 NotchProgressRing(fraction: item.fraction, kind: item.resolvedKind, size: 18)
                                 Text(item.resolvedKind == "upload" ? "Uploading" : item.resolvedKind == "airdrop" ? "AirDrop" : "Downloading")
-                                    .font(.system(size: 10.5, weight: .medium))
+                                    .font(.system(size: 11.5, weight: .medium))
                                     .foregroundStyle(.white.opacity(0.88))
                                     .lineLimit(1)
                             }
@@ -142,7 +134,25 @@ struct NotchRootView: View {
                             }
                         }.buttonStyle(.plain).help("Open progress and transfers")
                     } else if caffeine.isActive {
-                        Image(systemName: "cup.and.saucer.fill").foregroundStyle(.orange).help("Keeping your Mac awake")
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            Button { controller.open(.caffeine, keyboard: true) } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "cup.and.saucer.fill")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(.orange)
+                                    Text(caffeine.compactRemainingText(at: context.date) ?? "Awake")
+                                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.orange)
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Color.orange.opacity(0.14), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .help("Keeping your Mac awake — click to manage")
+                        }
                     }
                     if controller.expanded {
                         HStack(spacing: 5) {
@@ -151,6 +161,47 @@ struct NotchRootView: View {
                         }
                         .accessibilityElement(children: .combine)
                         .accessibilityLabel("Battery \(battery.telemetry.percentage) percent")
+
+                        Rectangle()
+                            .fill(Color.white.opacity(0.12))
+                            .frame(width: 1, height: 12)
+
+                        HStack(spacing: 2) {
+                            Button { controller.pinned.toggle() } label: {
+                                Image(systemName: controller.pinned ? "pin.fill" : "pin")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(controller.pinned ? .mint : Color.white.opacity(0.62))
+                                    .frame(width: 24, height: 22)
+                                    .background(controller.pinned ? Color.mint.opacity(0.14) : .clear, in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .help(controller.pinned ? "Allow the notch to close when you leave" : "Keep the notch open")
+
+                            Button {
+                                withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86)) {
+                                    controller.selectedTab = .settings
+                                }
+                            } label: {
+                                Image(systemName: "gearshape")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(controller.selectedTab == .settings ? .white : Color.white.opacity(0.62))
+                                    .frame(width: 24, height: 22)
+                                    .background(controller.selectedTab == .settings ? Color.white.opacity(0.14) : .clear, in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("Settings")
+                            .accessibilityLabel("Settings")
+
+                            Button { controller.close() } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(Color.white.opacity(0.62))
+                                    .frame(width: 24, height: 22)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Close notch (Esc)")
+                            .accessibilityLabel("Close notch")
+                        }
                     }
                 }.frame(maxWidth: .infinity)
             } else {
@@ -162,66 +213,6 @@ struct NotchRootView: View {
         .onTapGesture { if !controller.expanded { controller.open(keyboard: true) } }
     }
 
-    private var navigation: some View {
-        HStack(spacing: 4) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(NotchTab.allCases.filter { $0 != .settings && $0 != .menu }) { tab in
-                        let active = controller.selectedTab == tab
-                        Button { controller.selectedTab = tab } label: {
-                            Image(systemName: tab.symbol).font(.system(size: 14, weight: active ? .semibold : .medium))
-                                .frame(width: 34, height: 30)
-                                .foregroundStyle(active ? tab.accent : .white.opacity(0.58))
-                                .background(
-                                    active ? tab.accent.opacity(0.16) : .clear,
-                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .strokeBorder(active ? tab.accent.opacity(0.35) : .clear, lineWidth: 0.8)
-                                )
-                                .overlay(alignment: .topTrailing) {
-                                    if tab == .notifications && notifications.unreadCount > 0 {
-                                        Text("\(min(99, notifications.unreadCount))").font(.system(size: 8, weight: .bold)).padding(3).background(.orange, in: Circle()).foregroundStyle(.black).offset(x: 1, y: -1)
-                                    }
-                                }
-                        }.buttonStyle(.plain).help(tab.rawValue).accessibilityLabel(tab.rawValue)
-                            .accessibilityAddTraits(active ? .isSelected : [])
-                    }
-                }
-            }
-            Spacer(minLength: 6)
-            Button { controller.pinned.toggle() } label: { Image(systemName: controller.pinned ? "pin.fill" : "pin").foregroundStyle(controller.pinned ? .mint : .white.opacity(0.55)).frame(width: 30, height: 32) }
-                .buttonStyle(.plain).help(controller.pinned ? "Allow the notch to close when you leave" : "Keep the notch open")
-            Button { controller.selectedTab = .settings } label: {
-                Image(systemName: "gearshape")
-                    .foregroundStyle(controller.selectedTab == .settings ? .white : .white.opacity(0.65))
-                    .frame(width: 30, height: 32)
-                    .background(controller.selectedTab == .settings ? Color.white.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 8))
-            }.buttonStyle(.plain).help("Settings").accessibilityLabel("Settings")
-            Button { controller.close() } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).frame(width: 26, height: 32) }.buttonStyle(.plain).help("Close notch (Esc)")
-        }.padding(.horizontal, 22).padding(.top, 6).padding(.bottom, 12)
-    }
-
-    private func notificationBanner(_ item: NotchNotification) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            Button { notifications.open(item) } label: {
-                HStack(spacing: 10) {
-                    if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: item.bundleID) {
-                        Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().frame(width: 30, height: 30)
-                    } else { Image(systemName: "bell.fill").foregroundStyle(.mint).frame(width: 30, height: 30) }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(item.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                        Text(item.message).font(.system(size: 11)).foregroundStyle(.white.opacity(0.7)).lineLimit(2).multilineTextAlignment(.leading)
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                }.contentShape(Rectangle())
-            }.buttonStyle(.plain)
-            Button { notifications.dismissBanner() } label: { Image(systemName: "xmark").font(.system(size: 10)).padding(5) }.buttonStyle(.plain).help("Dismiss banner")
-        }.padding(.horizontal, 24).frame(height: 98)
-            .onHover { inside in if inside { controller.open(.notifications) } }
-            .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
-    }
-
     @ViewBuilder private var content: some View {
         switch controller.selectedTab {
         case .home: home
@@ -229,11 +220,7 @@ struct NotchRootView: View {
             PasteboardService.shared.checkForChanges()
             ClipBarViewModel.shared.refreshClips()
         }
-        case .media:
-            ScrollView(.vertical, showsIndicators: false) {
-                NotchMediaView().padding(.horizontal, 24).padding(.bottom, 20)
-            }
-        case .notifications: NotchNotificationsView().padding(.horizontal, 6).padding(.bottom, 6)
+        case .network: NotchNetworkView()
         case .shelf: NotchShelfView().padding(.horizontal, 6).padding(.bottom, 6)
         case .notes: NotchNotesView().padding(.horizontal, 4).padding(.bottom, 4)
         case .timer: NotchTimerView().padding(.horizontal, 4).padding(.bottom, 4)
@@ -249,7 +236,7 @@ struct NotchRootView: View {
 
     private var home: some View {
         ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 11) {
                 HStack(alignment: .top, spacing: 14) {
                     NotchMediaView().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     VStack(spacing: 10) {
@@ -260,10 +247,10 @@ struct NotchRootView: View {
                     .frame(maxHeight: .infinity, alignment: .topLeading)
                 }
                 .fixedSize(horizontal: false, vertical: true)
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 10) {
                     Label("Quick access", systemImage: "cursorarrow").foregroundStyle(.white.opacity(0.65)).font(.system(size: 12, weight: .medium))
-                    HStack(spacing: 12) { homeAction(.clipboard); homeAction(.shelf); homeAction(.notes); homeAction(.timer); homeAction(.favorites); homeAction(.events) }
-                }.padding(14).frame(maxWidth: .infinity, alignment: .leading).background(Color(white: 0.07), in: RoundedRectangle(cornerRadius: 18))
+                    HStack(spacing: 10) { homeAction(.clipboard); homeAction(.shelf); homeAction(.notes); homeAction(.timer); homeAction(.favorites); homeAction(.events) }
+                }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(Color(white: 0.07), in: RoundedRectangle(cornerRadius: 16))
                 HStack(spacing: 8) {
                     Image(systemName: "arrow.up.doc").foregroundStyle(.mint)
                     Text("Drop files onto the notch to keep them on your Shelf.").foregroundStyle(.secondary)
@@ -272,59 +259,223 @@ struct NotchRootView: View {
                         Text("\(ShortcutRecorder.title(ClipBarViewModel.shared.settings.shortcutKeyCode, ClipBarViewModel.shared.settings.shortcutModifiers)) to open").foregroundStyle(.secondary)
                     }
                 }.font(.system(size: 11))
-            }.padding(.horizontal, 24).padding(.bottom, 18)
+            }.padding(.horizontal, 24).padding(.bottom, 12)
         }
     }
 
     private func homeAction(_ tab: NotchTab) -> some View {
         Button { controller.selectedTab = tab } label: {
-            VStack(spacing: 7) {
+            VStack(spacing: 6) {
                 Image(systemName: tab.symbol)
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(tab.accent)
                 Text(tab.rawValue)
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(.white.opacity(0.9))
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 10)
+            .padding(.vertical, 8)
             .background(
-                LinearGradient(
-                    colors: [tab.accent.opacity(0.14), Color.white.opacity(0.04)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                in: RoundedRectangle(cornerRadius: 13, style: .continuous)
+                Color.white.opacity(0.045),
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .strokeBorder(tab.accent.opacity(0.22), lineWidth: 0.7)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.7)
             )
         }.buttonStyle(.plain).help("Open \(tab.rawValue)")
     }
 
     private var keepAwake: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            HStack {
-                VStack(alignment: .leading, spacing: 6) { Text("Keep your Mac awake").font(.title2.weight(.semibold)); Text(caffeine.isActive ? "Your Mac and display will stay awake." : "For a presentation, a download, or a little more focus.").foregroundStyle(.secondary) }
-                Spacer()
-                Toggle("Keep awake", isOn: $caffeine.isActive).toggleStyle(.switch).labelsHidden().disabled(!ClipBarViewModel.shared.settings.isCaffeineEnabled)
-            }
-            HStack(spacing: 12) {
-                ForEach([30, 60, 120, 300, 0], id: \.self) { minutes in
-                    Button(minutes == 0 ? "Until I stop" : minutes < 60 ? "30 min" : "\(minutes / 60) h") {
-                        if caffeine.isActive { caffeine.isActive = false }
-                        var settings = ClipBarViewModel.shared.settings
-                        settings.caffeineMinutes = minutes; settings.isCaffeineEnabled = true
-                        ClipBarViewModel.shared.updateSettings(settings)
-                        caffeine.isActive = true
-                    }.buttonStyle(.bordered).tint(.orange)
+        NotchKeepAwakeView()
+    }
+}
+
+private struct NotchKeepAwakeView: View {
+    @ObservedObject private var caffeine = CaffeineManager.shared
+    @ObservedObject private var clipVM = ClipBarViewModel.shared
+    private let presets: [Int] = [15, 30, 60, 120, 300, 0]
+
+    private func label(for minutes: Int) -> String {
+        if minutes == 0 { return "Until I stop" }
+        if minutes < 60 { return "\(minutes) min" }
+        return "\(minutes / 60) h"
+    }
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let active = caffeine.isActive
+            let remaining = caffeine.remainingText(at: context.date)
+            let fraction = caffeine.remainingFraction(at: context.date)
+
+            VStack(spacing: 14) {
+                // Hero Liquid Glass card with glowing countdown ring
+                HStack(spacing: 22) {
+                    ZStack {
+                        Circle()
+                            .stroke(Color.white.opacity(0.09), lineWidth: 9)
+                        Circle()
+                            .trim(from: 0, to: active ? max(0.02, fraction) : 0)
+                            .stroke(
+                                AngularGradient(
+                                    colors: [.orange, .yellow, .orange],
+                                    center: .center
+                                ),
+                                style: StrokeStyle(lineWidth: 9, lineCap: .round)
+                            )
+                            .rotationEffect(.degrees(-90))
+                            .animation(.easeInOut(duration: 0.35), value: fraction)
+
+                        VStack(spacing: 3) {
+                            if active {
+                                if let remaining {
+                                    Text(remaining)
+                                        .font(.system(size: 19, weight: .bold, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.white)
+                                } else {
+                                    Image(systemName: "infinity")
+                                        .font(.system(size: 24, weight: .bold))
+                                        .foregroundStyle(.orange)
+                                }
+                                Text(remaining == nil ? "AWAKE" : "LEFT")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .tracking(1.1)
+                                    .foregroundStyle(.orange.opacity(0.9))
+                            } else {
+                                Image(systemName: "cup.and.saucer")
+                                    .font(.system(size: 24, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.45))
+                                Text("OFF")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .tracking(1.1)
+                                    .foregroundStyle(.white.opacity(0.4))
+                            }
+                        }
+                    }
+                    .frame(width: 112, height: 112)
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(active ? Color.orange : Color.white.opacity(0.3))
+                                    .frame(width: 7, height: 7)
+                                Text(active ? "Keeping awake" : "Standby")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(active ? .orange : .white.opacity(0.6))
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(active ? Color.orange.opacity(0.15) : Color.white.opacity(0.06), in: Capsule())
+
+                            Spacer(minLength: 4)
+
+                            Toggle("Keep awake", isOn: $caffeine.isActive)
+                                .toggleStyle(.switch)
+                                .tint(.orange)
+                                .labelsHidden()
+                                .disabled(!clipVM.settings.isCaffeineEnabled)
+                        }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Keep your Mac awake")
+                                .font(.system(size: 20, weight: .bold))
+                                .foregroundStyle(.white)
+                            if active, let end = caffeine.endsAt {
+                                Text("Stops at \(end.formatted(date: .omitted, time: .shortened)) · display stays on")
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(.orange.opacity(0.88))
+                            } else if active {
+                                Text("Display stays awake until you turn it off.")
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(.orange.opacity(0.88))
+                            } else {
+                                Text("Prevent sleep for presentations, downloads, or deep focus.")
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(.white.opacity(0.62))
+                            }
+                        }
+
+                        if active {
+                            HStack(spacing: 10) {
+                                Button {
+                                    caffeine.extend(byMinutes: 15)
+                                } label: {
+                                    Label("+15 min", systemImage: "plus.circle.fill")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 5.5)
+                                        .foregroundStyle(.orange)
+                                        .background(Color.orange.opacity(0.16), in: Capsule())
+                                        .overlay(Capsule().strokeBorder(Color.orange.opacity(0.4), lineWidth: 0.75))
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    caffeine.isActive = false
+                                } label: {
+                                    Label("Stop", systemImage: "stop.fill")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 5.5)
+                                        .foregroundStyle(.white.opacity(0.88))
+                                        .background(Color.white.opacity(0.1), in: Capsule())
+                                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
                 }
+                .padding(20)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(LinearGradient(
+                            colors: active
+                                ? [Color.orange.opacity(0.16), Color.yellow.opacity(0.05), Color.white.opacity(0.03)]
+                                : [Color.white.opacity(0.07), Color.white.opacity(0.025)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .strokeBorder(active ? Color.orange.opacity(0.32) : Color.white.opacity(0.11), lineWidth: 0.85)
+                )
+
+                // Duration presets row
+                HStack(spacing: 8) {
+                    ForEach(presets, id: \.self) { minutes in
+                        let selected = clipVM.settings.caffeineMinutes == minutes
+                        Button {
+                            caffeine.start(minutes: minutes)
+                        } label: {
+                            Text(label(for: minutes))
+                                .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .foregroundStyle(selected && active ? .black : (selected ? .orange : .white.opacity(0.8)))
+                                .background(
+                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                        .fill(selected && active ? Color.orange : (selected ? Color.orange.opacity(0.16) : Color.white.opacity(0.06)))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                        .strokeBorder(selected ? Color.orange.opacity(0.55) : Color.white.opacity(0.1), lineWidth: 0.75)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(8)
+                .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(0.08), lineWidth: 0.6))
             }
-            if let end = caffeine.endsAt { Text("Stops \(end.formatted(date: .omitted, time: .shortened))").foregroundStyle(.orange) }
-            if caffeine.isActive { Button("Stop keeping awake") { caffeine.isActive = false }.buttonStyle(.bordered) }
-            Spacer()
-        }.padding(.horizontal, 28).padding(.bottom, 24)
+            .padding(.horizontal, 24)
+            .padding(.bottom, 18)
+        }
     }
 }
 
@@ -332,29 +483,66 @@ private struct NotchSettingsView: View {
     @AppStorage("notch.hoverEnabled") private var hoverEnabled = true
     @ObservedObject private var clipVM = ClipBarViewModel.shared
     @State private var launchAtLogin = LaunchAtLoginHelper.isEnabled
+    @State private var loginStatus = LaunchAtLoginHelper.statusDescription
+    @State private var shortcutError: String?
+
+    private func refreshLogin() {
+        launchAtLogin = LaunchAtLoginHelper.isEnabled
+        loginStatus = LaunchAtLoginHelper.statusDescription
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Auvylet Settings").font(.title3.weight(.semibold))
+                HStack {
+                    Text("Settings").font(.title2.weight(.semibold))
+                    Spacer()
+                    Button {
+                        ControlCenterController.shared.show(section: .modules)
+                    } label: {
+                        Label("Advanced settings", systemImage: "slider.horizontal.3")
+                    }.buttonStyle(.bordered)
+                }
+                GlassPreference().padding(16).notchSurface()
+                if let error = shortcutError ?? clipVM.errorMessage {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        Text(error).font(.caption).foregroundStyle(.white.opacity(0.9))
+                        Spacer(minLength: 4)
+                        Button("Dismiss") {
+                            shortcutError = nil
+                            clipVM.errorMessage = nil
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.caption)
+                    }
+                    .padding(10)
+                    .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.orange.opacity(0.35), lineWidth: 0.75))
+                }
                 VStack(alignment: .leading, spacing: 10) {
                     Toggle("Open notch on hover", isOn: $hoverEnabled)
                     Toggle("Launch Auvylet at login", isOn: Binding(
                         get: { launchAtLogin },
                         set: { enabled in
-                            _ = LaunchAtLoginHelper.setEnabled(enabled)
+                            loginStatus = LaunchAtLoginHelper.setEnabled(enabled)
                             launchAtLogin = LaunchAtLoginHelper.isEnabled
                         }
                     ))
-                    Toggle("Show network speed in menu bar", isOn: Binding(
-                        get: { clipVM.settings.showInMenuBar && clipVM.settings.showNetworkModule },
-                        set: { enabled in
-                            var s = clipVM.settings
-                            s.showInMenuBar = enabled
-                            s.showNetworkModule = enabled
-                            s.isSpeedMeterEnabled = enabled
-                            clipVM.updateSettings(s)
+                    HStack(spacing: 8) {
+                        Label(loginStatus, systemImage: launchAtLogin ? "checkmark.circle.fill" : "info.circle")
+                            .font(.caption)
+                            .foregroundStyle(LaunchAtLoginHelper.nativeStatus == .requiresApproval ? Color.orange : .secondary)
+                            .textSelection(.enabled)
+                        if LaunchAtLoginHelper.nativeStatus == .requiresApproval {
+                            Spacer(minLength: 4)
+                            Button("Open Login Items…", action: LaunchAtLoginHelper.openLoginItems)
+                                .buttonStyle(.borderless)
+                                .font(.caption)
                         }
-                    ))
+                    }
+                    Toggle("Show network speed in menu bar", isOn: fluxSetting(\.networkMeterVisible))
+                    Toggle("Monitor network usage", isOn: fluxSetting(\.isSpeedMeterEnabled))
                     HStack {
                         Text("Global clipboard shortcut").font(.callout)
                         Spacer()
@@ -362,15 +550,57 @@ private struct NotchSettingsView: View {
                             keyCode: clipVM.settings.shortcutKeyCode,
                             modifiers: clipVM.settings.shortcutModifiers
                         ) { code, mods in
-                            var s = clipVM.settings
-                            s.shortcutKeyCode = code
-                            s.shortcutModifiers = mods
-                            clipVM.updateSettings(s)
+                            shortcutError = clipVM.saveShortcut(code: code, modifiers: mods)
                         }
                     }
                 }
                 .padding(14)
-                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
+                .notchSurface()
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Label("Clipboard history", systemImage: "doc.on.clipboard").font(.headline)
+                    HStack {
+                        Text("Maximum history (0 = unlimited)").font(.callout)
+                        Spacer()
+                        Stepper(value: Binding(
+                            get: { clipVM.settings.maxHistory },
+                            set: { v in var s = clipVM.settings; s.maxHistory = v; clipVM.updateSettings(s) }
+                        ), in: 0...50000, step: 100) {
+                            Text("\(clipVM.settings.maxHistory)").monospacedDigit()
+                        }.frame(width: 140)
+                    }
+                    HStack {
+                        Text("Age limit in days (0 = never)").font(.callout)
+                        Spacer()
+                        Stepper(value: Binding(
+                            get: { clipVM.settings.retentionDays },
+                            set: { v in var s = clipVM.settings; s.retentionDays = v; clipVM.updateSettings(s) }
+                        ), in: 0...365) {
+                            Text("\(clipVM.settings.retentionDays) d").monospacedDigit()
+                        }.frame(width: 140)
+                    }
+                    HStack {
+                        Text("Size limit in MB (0 = unlimited)").font(.callout)
+                        Spacer()
+                        Stepper(value: Binding(
+                            get: { clipVM.settings.maxClipMegabytes },
+                            set: { v in var s = clipVM.settings; s.maxClipMegabytes = v; clipVM.updateSettings(s) }
+                        ), in: 0...1000) {
+                            Text("\(clipVM.settings.maxClipMegabytes) MB").monospacedDigit()
+                        }.frame(width: 140)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Ignored apps (bundle IDs, comma-separated)").font(.caption).foregroundStyle(.secondary)
+                        TextField("com.apple.keychainaccess,...", text: Binding(
+                            get: { clipVM.settings.ignoredBundleIDs },
+                            set: { v in var s = clipVM.settings; s.ignoredBundleIDs = v; clipVM.updateSettings(s) }
+                        ))
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5, design: .monospaced))
+                    }
+                }
+                .padding(14)
+                .notchSurface()
 
                 HStack(spacing: 12) {
                     Button("Clipboard permissions", action: ClipboardPasteTarget.openAccessibility)
@@ -383,6 +613,8 @@ private struct NotchSettingsView: View {
                 }
             }.padding(.horizontal, 26).padding(.bottom, 22)
         }
+        .onAppear(perform: refreshLogin)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refreshLogin() }
     }
 }
 
@@ -420,9 +652,9 @@ private struct NotchHomeCompanionCard: View {
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.cyan)
                 Spacer()
-                Text("Live")
+                Text(speed.statusText)
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.mint)
+                    .foregroundStyle(speed.statusText == "Live" ? Color.mint : .orange)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
                     .background(Color.mint.opacity(0.14), in: Capsule())
@@ -498,18 +730,7 @@ private struct NotchHomeCompanionCard: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(LinearGradient(
-                    colors: [Color.white.opacity(0.08), Color.white.opacity(0.03)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.11), lineWidth: 0.75)
-        )
+        .notchSurface()
     }
 
     private func speedPill(icon: String, label: String, value: String, tint: Color) -> some View {
@@ -544,5 +765,79 @@ private struct NotchHomeCompanionCard: View {
         } else {
             return String(format: "%.2f GB/s", value / (1024 * 1024 * 1024))
         }
+    }
+}
+
+struct WorkspaceNavigation: View {
+    @Binding var selectedTab: NotchTab
+    @Namespace private var navHighlight
+
+    var body: some View {
+        let secondary = NotchTab.secondaryTabs.contains(selectedTab)
+        return ViewThatFits(in: .horizontal) {
+            navigationStrip(secondary: secondary, compact: false)
+            ScrollView(.horizontal, showsIndicators: false) {
+                navigationStrip(secondary: secondary, compact: true)
+            }
+        }
+        .padding(4)
+        .fluxGlass(radius: 22)
+        .padding(.horizontal, 22)
+        .padding(.vertical, 6)
+    }
+
+    private func navigationStrip(secondary: Bool, compact: Bool) -> some View {
+        HStack(spacing: 3) {
+            ForEach(NotchTab.primaryTabs) { tab in
+                let active = selectedTab == tab
+                Button { selectedTab = tab } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: tab.symbol)
+                        if !compact || active { Text(tab.rawValue) }
+                    }
+                    .font(.system(size: 12, weight: active ? .semibold : .medium))
+                    .fixedSize()
+                    .foregroundStyle(active ? Color.white : Color.white.opacity(0.78))
+                    .frame(minWidth: 32, maxWidth: .infinity, minHeight: 31)
+                    .padding(.horizontal, 6)
+                    .background { if active { tabSelection } }
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("\(tab.rawValue) (⌘← / ⌘→ to switch)")
+                .accessibilityLabel(tab.rawValue)
+                .accessibilityAddTraits(active ? .isSelected : [])
+            }
+            Divider().frame(height: 16)
+            Menu {
+                ForEach(NotchTab.secondaryTabs) { tab in
+                    Button { selectedTab = tab } label: {
+                        Label(tab.rawValue, systemImage: tab.symbol)
+                    }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: secondary ? selectedTab.symbol : "ellipsis")
+                    Text(secondary ? selectedTab.rawValue : "More")
+                    Image(systemName: "chevron.down").font(.caption2.weight(.bold))
+                }
+                .fixedSize()
+                .padding(.horizontal, 12)
+                .frame(height: 31)
+                .background { if secondary { tabSelection } }
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityLabel(secondary ? "More tools, \(selectedTab.rawValue)" : "More tools")
+        }
+        .frame(height: 32)
+    }
+
+    private var tabSelection: some View {
+        Capsule()
+            .fill(Color.white.opacity(0.16))
+            .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.75))
+            .matchedGeometryEffect(id: "active-tab", in: navHighlight)
     }
 }

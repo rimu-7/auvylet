@@ -19,8 +19,16 @@ Auvylet automatically registers its local native messaging host (`com.auvylet.me
 
 5. Play any video or audio (YouTube, Spotify Web, SoundCloud, etc.) — Auvylet will display the title, thumbnail, seek bar, and controls in the notch.
 
+## Why Temporary Add-ons Disappear on Restart
+
+Firefox automatically removes unsigned extensions loaded via `about:debugging` whenever you close the browser. To keep the extension installed permanently:
+
+- **Recommended (works in standard Firefox Release):** Submit `dist/auvylet-firefox-extension.zip` to [Firefox Add-ons (AMO)](https://addons.mozilla.org/developers/) as **Listed** (public store) or **Unlisted** (self-distributed signed `.xpi`). Install the signed `.xpi` once and it survives restarts.
+- **Local dev option (Firefox Developer Edition / Nightly / Zen only):** Open `about:config`, set `xpinstall.signatures.required` to `false`, and install the packaged `.xpi` via `about:addons`.
+
 ## Publishing to Firefox Add-ons (AMO)
 
 - Extension source lives in `Resources/BrowserMedia/firefox/`.
-- Update `browser_specific_settings.gecko.id` in `manifest.json` if needed for your AMO listing.
-- Run `bash scripts/package-extensions.sh` to build `dist/auvylet-firefox-extension.xpi` and `dist/auvylet-firefox-extension.zip` along with `.sha256` checksums.
+- Verify `browser_specific_settings.gecko.id` (`auvylet-media@auvylet.local`) — change it only if required by your AMO account.
+- Run `bash scripts/package-extensions.sh` to build `dist/auvylet-firefox-extension.zip` and `dist/auvylet-firefox-extension.xpi` with `.sha256` checksums.
+- Upload `dist/auvylet-firefox-extension.zip` in the [AMO Developer Hub](https://addons.mozilla.org/developers/).

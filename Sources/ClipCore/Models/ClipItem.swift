@@ -19,6 +19,11 @@ public struct ClipItem: Codable, FetchableRecord, PersistableRecord, TableRecord
     public var rtfData: Data?
     public var htmlContent: String?
     public var fileURL: String?
+    public var additionalFileURLs: [String]?
+    public var fileURLs: [String] {
+        guard let fileURL else { return [] }
+        return [fileURL] + (additionalFileURLs ?? [])
+    }
     public var thumbnailFilename: String?
     public var createdAt: Date
     public var updatedAt: Date
@@ -38,6 +43,7 @@ public struct ClipItem: Codable, FetchableRecord, PersistableRecord, TableRecord
         case rtfData
         case htmlContent
         case fileURL
+        case additionalFileURLs
         case thumbnailFilename
         case createdAt
         case updatedAt
@@ -113,7 +119,7 @@ public struct ClipItem: Codable, FetchableRecord, PersistableRecord, TableRecord
     /// Resolves RTF binary data, automatically loading from externalized blob sandbox if offloaded
     public var resolvedRtfData: Data? {
         guard let data = rtfData else { return nil }
-        if let refStr = String(data: data, encoding: .utf8), refStr.hasPrefix("blob://") {
+        if let refStr = ClipBlobManager.reference(from: data) {
             return ClipBlobManager.shared.retrieveBlob(reference: refStr)
         }
         return data

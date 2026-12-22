@@ -1,4 +1,4 @@
-# Contributing to FluxBar
+# Contributing to Auvylet
 
 Thanks for helping out! Bug reports, ideas, docs fixes and code are all welcome.
 New to the project? Look for issues labeled **good first issue**.
@@ -13,7 +13,7 @@ Use GitHub's [private vulnerability reporting](https://github.com/rimu-7/fluxbar
 
 ## Setting up
 
-The app targets macOS 13+. CI uses Xcode 26.3 on macOS 15 Intel runners so universal releases include native macOS 26 Liquid Glass support. Run the Swift Testing suite with Swift 6+ (Xcode 16+ or current Command Line Tools); the bundled test runtime may require macOS 14 or newer.
+The app targets macOS 13+. CI tests on macOS 26 Apple Silicon and verifies universal packages on macOS 15 Intel. Both use Xcode 26.3. Run the Swift Testing suite with Swift 6+ (Xcode 16+ or current Command Line Tools); the bundled test runtime may require macOS 14 or newer.
 
 ```bash
 git clone https://github.com/rimu-7/fluxbar.git
@@ -37,15 +37,15 @@ SDKROOT="$(xcrun --sdk macosx26 --show-sdk-path)" make run
 To try a change exactly as users get it:
 
 ```bash
-make install  # builds and opens the DMG; drag FluxBar into Applications in Finder
+make install  # builds and opens the DMG; drag Auvylet into Applications in Finder
 ```
 
 ## Where things live
 
 | Folder | What it does |
 | :-- | :-- |
-| `Sources/FluxBar` | The menu bar app: status items (AppKit) and the popover (SwiftUI) |
-| `Sources/flux`, `Sources/clip` | Command line tools |
+| `Sources/Auvylet` | The menu bar app: status items (AppKit) and the popover (SwiftUI) |
+| `Sources/AuvyletCLI`, `Sources/clip` | Command line tools |
 | `Sources/ClipCore` | Clipboard database (SQLite via GRDB, FTS5 search) and the pasteboard watcher |
 | `Sources/NetCore` | Network sampling and data usage |
 | `Sources/PowerCore` | Battery readings, SMC access, charge limit logic, macOS charge limit bridge |
@@ -54,7 +54,7 @@ make install  # builds and opens the DMG; drag FluxBar into Applications in Find
 
 ## Guidelines
 
-- **Keep it light.** FluxBar runs all day. Avoid timers and polling where an event or notification exists,
+- **Keep it light.** Auvylet runs all day. Avoid timers and polling where an event or notification exists,
   and stop work when nothing is on screen. Mention the impact in your PR if you touch anything that runs in the background.
 - **Keep it native.** Prefer AppKit/SwiftUI and system frameworks over new dependencies.
 - **Privacy.** The only network request is the daily update check to GitHub Releases (`Sources/ClipCore/Update`). Please keep it that way: no analytics, no telemetry.
@@ -74,15 +74,20 @@ CI builds and tests every PR.
 
 ## Releasing (maintainers)
 
-1. Bump `version` in `Sources/ClipCore/FluxBarInfo.swift` and write `docs/releases/v<VERSION>.md`, starting with `# FluxBar <VERSION>`.
-2. Run `bash scripts/check-release.sh`, `make test`, `python3 Tests/ReleaseScripts/test_release_scripts.py -v`, and `make app`. Verify the result with `bash scripts/verify-release.sh` (`UNIVERSAL=1` for a universal build).
-3. Commit and push `main`, then wait for CI to pass. Tag that verified commit and push the tag, for example: `git tag v1.3.0 && git push origin v1.3.0`.
-4. GitHub Actions builds and verifies the universal app, ZIP, DMG and checksum files. It uploads all four assets to a draft release before publishing your versioned notes.
-   Installed copies pick it up within a day through the in-app updater.
-   Keep the asset names `FluxBar.zip` and `FluxBar.zip.sha256`: the in-app updater looks for them.
-   A tag with a suffix (`v1.3.0-beta.1`) is published as a pre-release, which the updater skips.
+1. Update `Sources/ClipCore/AuvyletInfo.swift`, the two browser manifests under `Resources/BrowserMedia` and the Chromium setup copy. Use the numeric version in the manifests. Start `docs/releases/v<VERSION>.md` with `# Auvylet <VERSION>`.
+2. Run `bash scripts/check-release.sh v<VERSION>`, `make test`, `make test-browser` and `python3 Tests/ReleaseScripts/test_release_scripts.py -v`. With a full Xcode installation, run the packaging checks below.
+3. Push the release commit to main and wait for CI and the browser workflow. CI checks the packaged clipboard migration on a fresh GitHub-hosted Mac. Keep real user accounts out of this test.
+4. Tag that exact commit with `v<VERSION>` and push the tag. Only a tag push publishes. Manual Release runs produce downloadable artifacts for review.
+5. Verify the public release and its download checksums. A prerelease tag such as `v2.1.0-beta.1` leaves Latest unchanged. Rerunning a failed upload resumes the draft. Published releases are preserved.
 
-Manual Release workflow runs on branches build downloadable artifacts without publishing. Published releases are preserved on reruns; failed draft uploads can be retried. Both CI and Release use `scripts/verify-release.sh` to check the bundle, both CPU architectures, checksums, ZIP contents and mounted-DMG installation.
+```bash
+UNIVERSAL=1 bash scripts/build-app.sh
+bash scripts/package-extensions.sh
+UNIVERSAL=1 bash scripts/verify-release.sh
+python3 scripts/verify-assets.py dist
+```
+
+The build job has read-only repository permissions. A separate publish job uploads the four Mac archives and three browser packages with their seven checksums to a draft. It compares the exact filenames and SHA-256 digests on GitHub before publication. Keep the legacy FluxBar names and bundle roots for older clients. The keyless Chromium store ZIP stays in Actions artifacts for store submission.
 
 The packaging jobs mount the DMG read-only, copy the app into a directory with spaces,
 verify its signature and bundled resources, and launch its non-invasive installation check.

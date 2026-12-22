@@ -73,6 +73,7 @@ struct SystemSettingsView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 18) {
+                FluxPanel { GlassPreference() }
                 visibility
                 login
                 shortcuts
@@ -89,9 +90,10 @@ struct SystemSettingsView: View {
             VStack(alignment: .leading, spacing: 16) {
                 FluxCardHeader(title: "The notch is your workspace", subtitle: "Hover at the top center of your screen to open Auvylet.", symbol: "macbook", tint: FluxPalette.crystal)
                 FluxSettingsRow("Show internet speed in the menu bar", subtitle: "Clipboard, battery and Keep Awake are always available in the notch.") {
-                    Toggle("Menu bar internet speed", isOn: Binding(get: { clips.settings.showInMenuBar && clips.settings.showNetworkModule }, set: { enabled in
-                        var settings = clips.settings; settings.showInMenuBar = enabled; settings.showNetworkModule = enabled; clips.updateSettings(settings)
-                    })).labelsHidden().toggleStyle(.switch)
+                    Toggle("Menu bar internet speed", isOn: fluxSetting(\.networkMeterVisible)).labelsHidden().toggleStyle(.switch)
+                }
+                FluxSettingsRow("Monitor network usage", subtitle: "Keep tracking bandwidth totals even when the menu bar speed meter is hidden.") {
+                    Toggle("Monitor network usage", isOn: fluxSetting(\.isSpeedMeterEnabled)).labelsHidden().toggleStyle(.switch)
                 }
                 FluxSettingsRow("Show in Dock while the app window is open") {
                     Toggle("Dock icon", isOn: fluxSetting(\.showDockWhenOpen)).labelsHidden().toggleStyle(.switch)
@@ -127,11 +129,9 @@ struct SystemSettingsView: View {
                 FluxSettingsRow("Open clipboard in the notch") {
                     HStack {
                         ShortcutRecorder(keyCode: clips.settings.shortcutKeyCode, modifiers: clips.settings.shortcutModifiers) { code, flags in
-                            var settings = clips.settings; settings.shortcutKeyCode = code; settings.shortcutModifiers = flags
-                            if let error = GlobalShortcut.shared.configure(settings) { message = error }
-                            else { clips.updateSettings(settings); message = nil }
+                            clips.errorMessage = clips.saveShortcut(code: code, modifiers: flags)
                         }.frame(width: 210, height: 26)
-                        Button("Clear") { var settings = clips.settings; settings.shortcutKeyCode = -1; clips.updateSettings(settings) }.buttonStyle(.borderless)
+                        Button("Clear") { clips.errorMessage = clips.saveShortcut(code: -1, modifiers: 0) }.buttonStyle(.borderless)
                     }
                 }
                 Divider().opacity(0.4)

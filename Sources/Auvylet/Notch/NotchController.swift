@@ -22,21 +22,11 @@ struct NotchGeometry {
     /// Physical notch footprint when idle, with a comfortable hover target.
     var idleSize: CGSize { CGSize(width: topInset > 0 ? cameraWidth + 36 : 220, height: max(32, topInset)) }
     var expandedSize: CGSize { CGSize(width: min(980, screenFrame.width - 32), height: min(570, screenFrame.height - max(32, topInset) - 80)) }
+    /// Constant, responsive expanded size across all tabs so the notch never jumps while navigating.
     func expandedSize(for tab: NotchTab) -> CGSize {
-        let maxWidth = screenFrame.width - 32
-        let maxHeight = screenFrame.height - max(32, topInset) - 80
-        let target: CGSize
-        switch tab {
-        case .home: target = CGSize(width: 800, height: 515)
-        case .media: target = CGSize(width: 600, height: 375)
-        case .caffeine: target = CGSize(width: 600, height: 310)
-        case .clipboard: target = CGSize(width: 920, height: 545)
-        case .timer: target = CGSize(width: 640, height: 475)
-        case .notes: target = CGSize(width: 660, height: 455)
-        case .shelf, .favorites, .events, .progress, .notifications, .battery, .menu, .settings:
-            target = CGSize(width: 720, height: 480)
-        }
-        return CGSize(width: min(target.width, maxWidth), height: min(target.height, maxHeight))
+        let maxWidth = max(320, screenFrame.width - 32)
+        let maxHeight = max(240, screenFrame.height - max(32, topInset) - 80)
+        return CGSize(width: min(840, maxWidth), height: min(555, maxHeight))
     }
     func frame(for size: CGSize) -> CGRect {
         let centerX = cameraCenterX ?? screenFrame.midX
@@ -59,14 +49,17 @@ struct NotchGeometry {
 }
 
 enum NotchTab: String, CaseIterable, Identifiable {
-    case home = "Home", clipboard = "Clipboard", media = "Media", notifications = "Notifications"
+    case home = "Home", clipboard = "Clipboard", network = "Network"
     case shelf = "Shelf", notes = "Note", timer = "Timer", favorites = "Favorites"
     case events = "Agenda", progress = "Progress", battery = "Battery", caffeine = "Keep Awake", menu = "Menu Bar", settings = "Settings"
     var id: String { rawValue }
+    static let primaryTabs: [NotchTab] = [.home, .clipboard, .network, .shelf, .timer, .battery]
+    static let secondaryTabs: [NotchTab] = [.notes, .favorites, .events, .progress, .caffeine, .menu]
+    static let orderedNavigableTabs: [NotchTab] = primaryTabs + secondaryTabs
     var symbol: String {
         switch self {
-        case .home: return "house"; case .clipboard: return "doc.on.clipboard"; case .media: return "play.rectangle"
-        case .notifications: return "bell"; case .shelf: return "tray"; case .notes: return "note.text"
+        case .home: return "house"; case .clipboard: return "doc.on.clipboard"; case .network: return "network"
+        case .shelf: return "tray"; case .notes: return "note.text"
         case .timer: return "timer"; case .favorites: return "star"; case .events: return "calendar"
         case .progress: return "arrow.down.circle"; case .battery: return "battery.75"; case .caffeine: return "cup.and.saucer"
         case .menu: return "menubar.rectangle"; case .settings: return "gearshape"
@@ -76,8 +69,7 @@ enum NotchTab: String, CaseIterable, Identifiable {
         switch self {
         case .home: return .mint
         case .clipboard: return .cyan
-        case .media: return .pink
-        case .notifications: return .orange
+        case .network: return .cyan
         case .shelf: return .indigo
         case .notes: return .yellow
         case .timer: return .orange
@@ -116,14 +108,12 @@ final class NotchController: NSObject, ObservableObject {
             || CaffeineManager.shared.isActive
             || NotchSystemMonitor.shared.cameraActive
             || NotchSystemMonitor.shared.microphoneActive
-            || NotchNotificationStore.shared.banner != nil
             || NotchSystemMonitor.shared.hud != nil
             || NotchProgressStore.shared.items.contains(where: { $0.status == "running" })
     }
     var collapsedHeight: CGFloat {
         let base = max(28, geometry.topInset)
-        let extra: CGFloat = NotchNotificationStore.shared.banner != nil ? 98
-            : NotchSystemMonitor.shared.hud != nil ? 50 : 0
+        let extra: CGFloat = NotchSystemMonitor.shared.hud != nil ? 50 : 0
         return base + extra
     }
     var collapsedSize: CGSize {
@@ -154,17 +144,11 @@ final class NotchController: NSObject, ObservableObject {
         panel.orderFrontRegardless()
         NotchSystemMonitor.shared.start()
         NotchMediaService.shared.start()
-        NotchNotificationStore.shared.start()
         NotchEventsStore.shared.start()
         NotchProgressStore.shared.start()
         _ = NotchShelfStore.shared
-        NotchNotificationStore.shared.$banner.map { $0?.id }.removeDuplicates().dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in self?.resize(animated: true) }.store(in: &subscriptions)
         NotchSystemMonitor.shared.$hud.removeDuplicates().dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in self?.resize(animated: true) }.store(in: &subscriptions)
         NotchProgressStore.shared.$items.map { $0.contains(where: { $0.status == "running" }) }.removeDuplicates().dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in self?.resize(animated: true) }.store(in: &subscriptions)
-        $selectedTab.removeDuplicates().dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
-            guard self?.expanded == true else { return }
-            self?.resize(animated: true)
-        }.store(in: &subscriptions)
         NotchMediaService.shared.$sessions.map { $0.contains(where: \.playing) }.removeDuplicates().dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
             guard self?.expanded == false else { return }
             self?.resize(animated: true)
@@ -181,12 +165,6 @@ final class NotchController: NSObject, ObservableObject {
             guard ringing else { return }
             self?.open(.timer)
         }.store(in: &subscriptions)
-        NotchSystemMonitor.shared.$cameraActive.dropFirst().removeDuplicates().receive(on: RunLoop.main).sink { active in
-            if active { NotchNotificationStore.shared.post(id: "camera:\(Date().timeIntervalSince1970)", title: "Camera turned on", message: "An app is using your camera.") }
-        }.store(in: &subscriptions)
-        NotchSystemMonitor.shared.$microphoneActive.dropFirst().removeDuplicates().receive(on: RunLoop.main).sink { active in
-            if active { NotchNotificationStore.shared.post(id: "microphone:\(Date().timeIntervalSince1970)", title: "Microphone turned on", message: NotchSystemMonitor.shared.microphoneApps.joined(separator: ", ").isEmpty ? "An app is using your microphone." : NotchSystemMonitor.shared.microphoneApps.joined(separator: ", ")) }
-        }.store(in: &subscriptions)
 
         let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .leftMouseDown, .rightMouseDown]
         if let monitor = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] event in
@@ -197,8 +175,35 @@ final class NotchController: NSObject, ObservableObject {
             return event
         }) { monitors.append(monitor) }
         if let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] event in
-            guard let self, event.window === self.panel, event.keyCode == 53 else { return event }
+            guard let self, event.window === self.panel else { return event }
+            let editing = event.window?.firstResponder is NSTextView
+            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+
+            // Cmd+Left / Cmd+Right smoothly cycles notch tabs when not editing text.
+            if mods == [.command] && !editing {
+                if event.keyCode == 123 {
+                    self.cycleTab(-1)
+                    return nil
+                }
+                if event.keyCode == 124 {
+                    self.cycleTab(1)
+                    return nil
+                }
+                // Cmd+1..6 jumps directly to primary tabs (preserve Cmd+1..9 copy inside Clipboard).
+                if self.selectedTab != .clipboard,
+                   let chars = event.charactersIgnoringModifiers,
+                   let num = Int(chars),
+                   (1...NotchTab.primaryTabs.count).contains(num) {
+                    withAnimation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86)) {
+                        self.selectedTab = NotchTab.primaryTabs[num - 1]
+                    }
+                    return nil
+                }
+            }
+
+            guard event.keyCode == 53 else { return event }
             if self.selectedTab == .clipboard && (ClipBarViewModel.shared.selectionMode || !ClipBarViewModel.shared.selectedIDs.isEmpty) { return event }
+            if editing && self.selectedTab == .clipboard && !ClipBarViewModel.shared.searchQuery.isEmpty { return event }
             self.close(); return nil
         }) { monitors.append(monitor) }
         observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
@@ -220,6 +225,21 @@ final class NotchController: NSObject, ObservableObject {
             guard self?.expanded == true else { return }
             self?.pointerChanged()
         }.store(in: &subscriptions)
+    }
+
+    func cycleTab(_ delta: Int) {
+        let tabs = NotchTab.orderedNavigableTabs
+        guard !tabs.isEmpty else { return }
+        let next: NotchTab
+        if let index = tabs.firstIndex(of: selectedTab) {
+            let wrapped = (index + delta + tabs.count) % tabs.count
+            next = tabs[wrapped]
+        } else {
+            next = delta >= 0 ? tabs[0] : tabs[tabs.count - 1]
+        }
+        withAnimation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86)) {
+            selectedTab = next
+        }
     }
 
     func open(_ tab: NotchTab? = nil, keyboard: Bool = false) {
@@ -349,14 +369,6 @@ final class NotchController: NSObject, ObservableObject {
                     try captureFrame(panel: panel, view: view, to: directory.appendingPathComponent("notch-\(tab.id).png"))
                 }
                 close()
-                NotchNotificationStore.shared.post(id: "review-banner", title: "Auvylet is ready", message: "Hover to see your notifications. Click an alert to open its app.")
-                try await Task.sleep(nanoseconds: 400_000_000)
-                close()
-                try await Task.sleep(nanoseconds: 300_000_000)
-                if let panel, let view = panel.contentView {
-                    try captureFrame(panel: panel, view: view, to: directory.appendingPathComponent("notch-banner.png"))
-                }
-                NotchNotificationStore.shared.dismissBanner()
                 if terminateAfter { NSApp.terminate(nil) }
             } catch { NSLog("Notch capture: %@", error.localizedDescription) }
         }

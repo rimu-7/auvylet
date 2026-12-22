@@ -195,18 +195,11 @@ struct NotchSystemView: View {
     var body: some View {
         VStack(spacing: 16) {
             meter("CPU", icon: "cpu", value: String(format: "%.0f%%", system.cpuUsage * 100), fraction: system.cpuUsage, colors: [.cyan, .blue])
-            meter("Memory", icon: "memorychip", value: String(format: "%.1f / %.0f GB", Double(system.memoryUsed) / 1_073_741_824, Double(system.memoryTotal) / 1_073_741_824), fraction: Double(system.memoryUsed) / Double(system.memoryTotal), colors: [.purple, .pink])
+            meter("Memory", icon: "memorychip", value: String(format: "%.1f / %.0f GB", Double(system.memoryUsed) / 1_073_741_824, Double(system.memoryTotal) / 1_073_741_824), fraction: Double(system.memoryUsed) / max(1, Double(system.memoryTotal)), colors: [.indigo, .cyan])
             meter("Battery", icon: battery.telemetry.isPluggedIn ? "battery.100.bolt" : "battery.75", value: "\(battery.telemetry.percentage)%", fraction: Double(battery.telemetry.percentage) / 100, colors: [.green, .mint])
         }
         .padding(16)
-        .background(
-            ZStack {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(LinearGradient(colors: [Color.cyan.opacity(0.08), Color.purple.opacity(0.06), Color.white.opacity(0.04)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(LinearGradient(colors: [.white.opacity(0.2), .white.opacity(0.06)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.8)
-            }
-        )
+        .notchSurface()
         .onAppear { system.start(); system.refreshResourcesNow() }
     }
     private func meter(_ name: String, icon: String, value: String, fraction: Double, colors: [Color]) -> some View {
@@ -223,7 +216,6 @@ struct NotchSystemView: View {
                     Capsule()
                         .fill(LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing))
                         .frame(width: max(6, g.size.width * min(1, max(0, fraction))))
-                        .shadow(color: primary.opacity(0.35), radius: 4)
                 }
             }.frame(height: 5)
         }

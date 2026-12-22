@@ -7,10 +7,14 @@ Install Auvylet
 Auvylet was previously named FluxBar. Your clipboard history, preferences and battery
 controls are kept. The command line remains flux and clip for compatibility.
 
+Before upgrading, quit older copies and back up your history securely. The first
+launch of the app or its clipboard tools upgrades the database in place. Allow
+Keychain access for Auvylet. Keep the original key and use matching app and CLI versions.
+
 Battery limit: open Battery, set up controls if offered, and approve the macOS dialog.
-Start at login: Settings > Appearance & preferences > Launch at Login.
-Updates: Settings > Check for updates. Media, calendars, Notes and notifications have
-permission setup in their tabs. Pin keeps the panel open; otherwise leaving closes it.
+Start at login: Settings > Launch Auvylet at login.
+Updates: Settings > Check for updates. Connect media, calendars and Notes
+in their tabs. Pin keeps the panel open.
 
 If macOS blocks an unnotarized release, use System Settings > Privacy & Security >
 Open Anyway for Auvylet. Developer ID notarized releases do not require this step.

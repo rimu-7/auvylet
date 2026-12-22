@@ -2,13 +2,8 @@ import Foundation
 import GRDB
 
 extension DatabaseManager {
-    private static let summaryColumns = """
-        c.id, coalesce(c.previewText, substr(c.content, 1, 150)) AS previewText,
-        c.formatType, c.sourceAppBundleId, c.sourceAppName, c.isPinned, c.copyCount,
-        c.charCount, c.lineCount, c.createdAt, c.updatedAt, c.thumbnailFilename, c.fileURL, c.byte_size
-        """
-
-    private static func predicate(_ query: ClipQuery) -> (String, [DatabaseValue]) {
+    func predicate(_ query: ClipQuery, in db: Database) throws -> (String, [DatabaseValue]) {
+        if let startupError { throw DatabaseError(message: startupError) }
         var sql = "c.isPinned = ?"
         var args: [DatabaseValue] = [query.pinned.databaseValue]
         if let type = query.type { sql += " AND c.formatType = ?"; args.append(type.rawValue.databaseValue) }
@@ -16,16 +11,16 @@ extension DatabaseManager {
         if let max = query.maximumBytes { sql += " AND c.byte_size < ?"; args.append(max.databaseValue) }
         let search = query.search.trimmingCharacters(in: .whitespacesAndNewlines)
         if !search.isEmpty {
-            sql += " AND c.id IN (SELECT rowid FROM clip_items_fts WHERE clip_items_fts MATCH ?)"
-            args.append(sanitizeFTS5Query(search).databaseValue)
+            sql += " AND c.id IN (SELECT value FROM json_each(?))"
+            args.append(try searchIndex.matchingIDs(search, in: db).databaseValue)
         }
         return (sql, args)
     }
 
     public func listClips(_ query: ClipQuery, after: ClipListSummary? = nil, limit: Int = 50) throws -> [ClipListSummary] {
-        let (predicate, values) = Self.predicate(query)
-        return try dbWriter.read { db in
-            var sql = "SELECT \(Self.summaryColumns) FROM clip_items c WHERE \(predicate)"
+        try dbWriter.read { db in
+            let (predicate, values) = try self.predicate(query, in: db)
+            var sql = "SELECT \(ClipProtection.summary) FROM clip_items c WHERE \(predicate)"
             var args = values
             if let after, let id = after.id {
                 sql += " AND (c.updatedAt, c.id) < (?, ?)"
@@ -33,6 +28,22 @@ extension DatabaseManager {
             }
             sql += " ORDER BY c.updatedAt DESC, c.id DESC LIMIT ?"
             args.append(max(1, min(limit, 10_000)).databaseValue)
+            return try ClipListSummary.fetchAll(db, sql: sql, arguments: StatementArguments(args))
+        }
+    }
+
+    public func countClips(_ query: ClipQuery) throws -> Int {
+        try dbWriter.read { db in
+            let (predicate, values) = try self.predicate(query, in: db)
+            return try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM clip_items c WHERE \(predicate)", arguments: StatementArguments(values)) ?? 0
+        }
+    }
+
+    public func listClipsPage(_ query: ClipQuery, offset: Int, limit: Int = 20) throws -> [ClipListSummary] {
+        try dbWriter.read { db in
+            let (predicate, values) = try self.predicate(query, in: db)
+            let sql = "SELECT \(ClipProtection.summary) FROM clip_items c WHERE \(predicate) ORDER BY c.updatedAt DESC, c.id DESC LIMIT ? OFFSET ?"
+            let args = values + [max(1, min(limit, 10_000)).databaseValue, max(0, offset).databaseValue]
             return try ClipListSummary.fetchAll(db, sql: sql, arguments: StatementArguments(args))
         }
     }
@@ -48,8 +59,8 @@ extension DatabaseManager {
 
     /// Returns lightweight selection metadata in one statement, including rows outside the loaded page.
     public func selectClips(_ query: ClipQuery, largerThan: Int64? = nil, largest: Int? = nil) throws -> [Int64: Int64] {
-        let (predicate, values) = Self.predicate(query)
-        return try dbWriter.read { db in
+        try dbWriter.read { db in
+            let (predicate, values) = try self.predicate(query, in: db)
             var sql = "SELECT c.id, c.byte_size FROM clip_items c WHERE \(predicate)"
             var args = values
             if let largerThan { sql += " AND c.byte_size > ?"; args.append(largerThan.databaseValue) }

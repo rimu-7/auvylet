@@ -19,3 +19,11 @@ An unpacked copy of the extension is included directly in [`setup/chromium/exten
    <img src="3.jpeg" width="680" alt="Select the unpacked extension folder">
 
 4. Play any audio or video in your browser — Auvylet will show the title, thumbnail, seek bar, and playback controls in the notch.
+
+## Publishing to the Chrome Web Store
+
+Chrome Web Store rejects packages that contain the local development `"key"` field.
+
+1. Run `bash scripts/package-extensions.sh`.
+2. Upload **`dist/auvylet-chromium-store.zip`** (same extension with `"key"` stripped, including `16`, `48`, and `128` PNG icons) to the [Chrome Web Store Developer Dashboard](https://chrome.google.com/webstore/devconsole).
+3. Once published, update the allowed extension ID in Auvylet's native messaging manifest if the store assigns a new ID.

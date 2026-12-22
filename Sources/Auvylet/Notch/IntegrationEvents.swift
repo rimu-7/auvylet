@@ -75,7 +75,7 @@ final class NotchEventsStore: ObservableObject {
                                       calendar: event.calendar.title, isReminder: false, isAllDay: event.isAllDay, joinURL: NotchMeetingLink.find(in: text))
             }
         }
-        items = events.sorted { $0.date < $1.date }; notifyDue(now: now)
+        items = events.sorted { $0.date < $1.date }
         if remindersAllowed {
             let predicate = store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: end, calendars: nil)
             store.fetchReminders(matching: predicate) { [weak self] reminders in
@@ -86,16 +86,8 @@ final class NotchEventsStore: ObservableObject {
                 }
                 Task { @MainActor in
                     guard let self, self.generation == revision else { return }
-                    self.items = (events + reminders).sorted { $0.date < $1.date }; self.notifyDue(now: now)
+                    self.items = (events + reminders).sorted { $0.date < $1.date }
                 }
-            }
-        }
-    }
-    private func notifyDue(now: Date) {
-        for item in items where !item.isAllDay {
-            let seconds = item.date.timeIntervalSince(now)
-            if (!item.isReminder && seconds > 0 && seconds <= 300) || (item.isReminder && seconds <= 0 && seconds > -60) {
-                NotchNotificationStore.shared.post(id: item.id, title: item.title, message: item.isReminder ? "Reminder due now" : "Starts in \(max(1, Int(ceil(seconds / 60)))) min · \(item.calendar)", bundleID: item.isReminder ? "com.apple.reminders" : "com.apple.iCal")
             }
         }
     }

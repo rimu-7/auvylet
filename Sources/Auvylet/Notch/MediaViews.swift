@@ -13,7 +13,7 @@ struct NotchMediaView: View {
                 HStack(spacing: 16) {
                     NotchArtwork(session: session)
                         .frame(width: 84, height: 84)
-                        .shadow(color: .pink.opacity(0.25), radius: 12, y: 4)
+                        .shadow(color: .black.opacity(0.18), radius: 6, y: 3)
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(alignment: .top, spacing: 8) {
                             VStack(alignment: .leading, spacing: 2) {
@@ -35,23 +35,27 @@ struct NotchMediaView: View {
                         }
                         TimelineView(.periodic(from: .now, by: 1)) { context in
                             VStack(spacing: 3) {
+                                let pos = seeking ? seekPosition : session.position(at: context.date)
+                                let duration = max(1, session.duration)
                                 LiquidGlassBar(
-                                    value: session.canSeek ? (seeking ? seekPosition : session.position(at: context.date)) / max(1, session.duration) : 0,
-                                    colors: [.pink, .purple],
+                                    label: "Playback position",
+                                    value: session.canSeek ? pos / duration : 0,
+                                    accessibilityValueText: session.canSeek ? "\(Self.time(pos)) of \(Self.time(session.duration))" : "Unavailable",
+                                    colors: [.mint, .cyan],
                                     enabled: session.canSeek
                                 ) { fraction in
-                                    seekPosition = fraction * max(1, session.duration)
+                                    seekPosition = fraction * duration
                                     seeking = true
                                 } onCommit: { fraction in
                                     seeking = false
-                                    media.control("seek", position: fraction * max(1, session.duration))
+                                    media.control("seek", position: fraction * duration)
                                 }
                                 HStack {
-                                    Text(Self.time(session.position(at: context.date)))
+                                    Text(Self.time(pos))
                                     Spacer()
                                     Text(Self.time(session.duration))
                                 }
-                                .font(.system(size: 9.5))
+                                .font(.system(size: 11))
                                 .foregroundStyle(.white.opacity(0.55))
                                 .monospacedDigit()
                             }
@@ -64,25 +68,29 @@ struct NotchMediaView: View {
                     }
                 }
                 if media.sessions.count > 1 {
+                    let counts = Dictionary(grouping: media.sessions, by: \.appName).mapValues(\.count)
                     HStack(spacing: 8) {
                         Button { media.advance(-1) } label: { Image(systemName: "chevron.left") }.accessibilityLabel("Previous media app")
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
                                 ForEach(media.sessions) { item in
                                     let isCurrent = item.id == session.id
+                                    let pillLabel = Self.sourcePillLabel(for: item, duplicateCount: counts[item.appName] ?? 1)
                                     Button { media.selectedID = item.id } label: {
-                                        HStack(spacing: 4) {
+                                        HStack(spacing: 5) {
                                             Circle()
                                                 .fill(item.playing ? Color.green : Color.white.opacity(0.35))
                                                 .frame(width: 5, height: 5)
-                                            Text(item.appName)
-                                                .font(.system(size: 10.5, weight: isCurrent ? .semibold : .medium))
+                                            Text(pillLabel)
+                                                .font(.system(size: 11, weight: isCurrent ? .semibold : .medium))
+                                                .lineLimit(1)
                                         }
-                                        .padding(.horizontal, 8)
+                                        .padding(.horizontal, 9)
                                         .padding(.vertical, 4)
-                                        .background(isCurrent ? Color.pink.opacity(0.22) : Color.white.opacity(0.07), in: Capsule())
-                                        .overlay(Capsule().strokeBorder(isCurrent ? Color.pink.opacity(0.45) : Color.white.opacity(0.1), lineWidth: 0.6))
+                                        .background(isCurrent ? Color.mint.opacity(0.18) : Color.white.opacity(0.06), in: Capsule())
+                                        .overlay(Capsule().strokeBorder(isCurrent ? Color.mint.opacity(0.42) : Color.white.opacity(0.09), lineWidth: 0.65))
                                     }
+                                    .help("\(item.appName): \(item.title)")
                                     .accessibilityLabel("\(item.appName): \(item.title)")
                                 }
                             }
@@ -102,7 +110,6 @@ struct NotchMediaView: View {
                             .foregroundStyle(.white)
                     }
                     .frame(width: 52, height: 52)
-                    .shadow(color: .pink.opacity(0.32), radius: 10, y: 3)
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Media Controls")
@@ -137,15 +144,16 @@ struct NotchMediaView: View {
                 }.help(system.muted ? "Unmute" : "Mute").accessibilityLabel(system.muted ? "Unmute" : "Mute")
 
                 LiquidGlassBar(
+                    label: "System volume",
                     value: min(1, max(0, system.volume)),
-                    colors: [.pink, .orange],
+                    accessibilityValueText: system.muted ? "Muted" : "\(Int((min(1, max(0, system.volume)) * 100).rounded()))%",
+                    colors: [.white.opacity(0.75), .white],
                     enabled: true
                 ) { fraction in
                     system.setVolume(fraction)
                 } onCommit: { fraction in
                     system.setVolume(fraction)
                 }
-                .accessibilityLabel("System volume")
 
                 Text("\(Int(min(1, max(0, system.volume)) * 100))%")
                     .font(.system(size: 11, weight: .semibold, design: .rounded))
@@ -215,7 +223,7 @@ struct NotchMediaView: View {
                                                 .font(.system(size: 11, weight: .semibold))
                                                 .lineLimit(1)
                                             Text((active || connectedGecko) ? "Connected" : "Tap to setup")
-                                                .font(.system(size: 9.5))
+                                                .font(.system(size: 11))
                                                 .foregroundStyle((active || connectedGecko) ? .mint : .white.opacity(0.55))
                                         }
                                         Spacer(minLength: 4)
@@ -252,14 +260,7 @@ struct NotchMediaView: View {
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .foregroundStyle(.white)
-        .background(
-            ZStack {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(LinearGradient(colors: [Color.pink.opacity(0.14), Color.purple.opacity(0.08), Color.white.opacity(0.05)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(LinearGradient(colors: [.white.opacity(0.22), .white.opacity(0.06)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.8)
-            }
-        )
+        .notchSurface()
         .onAppear { media.start(); system.start() }
         .gesture(DragGesture(minimumDistance: 35).onEnded { if abs($0.translation.width) > abs($0.translation.height) { media.advance($0.translation.width < 0 ? 1 : -1) } })
         .background(MediaSwipeReader { media.advance($0) }.allowsHitTesting(false))
@@ -283,22 +284,40 @@ struct NotchMediaView: View {
         .accessibilityLabel(label)
         .help(label)
     }
+    private static func sourcePillLabel(for item: NotchMediaSession, duplicateCount: Int) -> String {
+        guard duplicateCount > 1 else { return item.appName }
+        let cleaned = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return item.appName }
+        let short = cleaned.count > 16 ? String(cleaned.prefix(15)).trimmingCharacters(in: .whitespaces) + "…" : cleaned
+        return "\(item.appName) · \(short)"
+    }
+
     private static func time(_ seconds: Double) -> String {
-        let total = Int(max(0, seconds.isFinite ? seconds : 0))
+        let total = Int(min(Double(Int32.max), max(0, seconds.isFinite ? seconds : 0)))
         return String(format: "%d:%02d", total / 60, total % 60)
     }
 }
 
 private struct LiquidGlassBar: View {
+    let label: String
     let value: Double
+    var accessibilityValueText: String? = nil
     let colors: [Color]
     let enabled: Bool
     let onDrag: (Double) -> Void
     let onCommit: (Double) -> Void
+    @FocusState private var isFocused: Bool
+    private let step: Double = 0.05
+
+    private func adjust(by delta: Double) {
+        guard enabled else { return }
+        let next = min(1, max(0, value + delta))
+        onCommit(next)
+    }
 
     var body: some View {
+        let clamped = min(1, max(0, value))
         GeometryReader { geo in
-            let clamped = min(1, max(0, value))
             let width = max(1, geo.size.width)
             ZStack(alignment: .leading) {
                 Capsule()
@@ -306,10 +325,14 @@ private struct LiquidGlassBar: View {
                     .overlay(Capsule().strokeBorder(.white.opacity(0.1), lineWidth: 0.5))
                 Capsule()
                     .fill(LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing))
-                    .frame(width: max(8, width * clamped))
-                    .shadow(color: colors.first?.opacity(0.4) ?? .clear, radius: 4)
+                    .frame(width: width * clamped)
             }
             .frame(height: 7)
+            .overlay(
+                Capsule()
+                    .strokeBorder(Color.accentColor.opacity(isFocused ? 0.95 : 0), lineWidth: 2)
+                    .padding(-3)
+            )
             .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
             .gesture(
@@ -325,6 +348,26 @@ private struct LiquidGlassBar: View {
             )
         }
         .frame(height: 18)
+        .disabled(!enabled)
+        .focusable(enabled)
+        .focused($isFocused)
+        .onMoveCommand { direction in
+            switch direction {
+            case .left: adjust(by: -step)
+            case .right: adjust(by: step)
+            default: break
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityValue(accessibilityValueText ?? "\(Int((clamped * 100).rounded()))%")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: adjust(by: step)
+            case .decrement: adjust(by: -step)
+            @unknown default: break
+            }
+        }
     }
 }
 

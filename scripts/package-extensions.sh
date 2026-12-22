@@ -6,6 +6,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 DIST="$ROOT/dist"
+diff -qr -x .DS_Store "$ROOT/Resources/BrowserMedia/chromium" "$ROOT/setup/chromium/extension"
 mkdir -p "$DIST"
 
 for kind in firefox chromium; do
@@ -20,8 +21,8 @@ for kind in firefox chromium; do
   fi
 done
 
-rm -f "$DIST/auvylet-firefox-extension.zip" "$DIST/auvylet-firefox-extension.xpi" "$DIST/auvylet-chromium-extension.zip"
-rm -f "$DIST/auvylet-firefox-extension.zip.sha256" "$DIST/auvylet-firefox-extension.xpi.sha256" "$DIST/auvylet-chromium-extension.zip.sha256"
+rm -f "$DIST/auvylet-firefox-extension.zip" "$DIST/auvylet-firefox-extension.xpi" "$DIST/auvylet-chromium-extension.zip" "$DIST/auvylet-chromium-store.zip"
+rm -f "$DIST/auvylet-firefox-extension.zip.sha256" "$DIST/auvylet-firefox-extension.xpi.sha256" "$DIST/auvylet-chromium-extension.zip.sha256" "$DIST/auvylet-chromium-store.zip.sha256"
 
 (
   cd "$ROOT/Resources/BrowserMedia/firefox"
@@ -31,10 +32,56 @@ cp "$DIST/auvylet-firefox-extension.zip" "$DIST/auvylet-firefox-extension.xpi"
 
 (
   cd "$ROOT/Resources/BrowserMedia/chromium"
-  zip -q -r "$DIST/auvylet-chromium-extension.zip" manifest.json background.js content.js icon-48.png icon-128.png
+  zip -q -r "$DIST/auvylet-chromium-extension.zip" manifest.json background.js content.js icon-16.png icon-48.png icon-128.png
 )
 
-for artifact in auvylet-firefox-extension.zip auvylet-firefox-extension.xpi auvylet-chromium-extension.zip; do
+# Chrome Web Store requires a package without the local dev "key" field.
+STAGE="$(mktemp -d)"
+trap 'rm -rf "$STAGE"' EXIT
+cp "$ROOT/Resources/BrowserMedia/chromium/"{background.js,content.js,icon-16.png,icon-48.png,icon-128.png} "$STAGE/"
+python3 -c '
+import json, sys
+src, dst = sys.argv[1], sys.argv[2]
+with open(src, "r", encoding="utf-8") as f:
+    data = json.load(f)
+data.pop("key", None)
+with open(dst, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2)
+    f.write("\n")
+' "$ROOT/Resources/BrowserMedia/chromium/manifest.json" "$STAGE/manifest.json"
+(
+  cd "$STAGE"
+  zip -q -r "$DIST/auvylet-chromium-store.zip" manifest.json background.js content.js icon-16.png icon-48.png icon-128.png
+)
+
+for artifact in auvylet-firefox-extension.zip auvylet-firefox-extension.xpi auvylet-chromium-extension.zip auvylet-chromium-store.zip; do
   (cd "$DIST" && shasum -a 256 "$artifact" > "$artifact.sha256")
   echo "Packaged dist/$artifact"
 done
+
+# Check the delivered archives, including every icon referenced by a manifest.
+python3 - "$DIST" <<'PYTHON'
+import json
+from pathlib import Path
+import sys
+from zipfile import ZipFile
+
+dist = Path(sys.argv[1])
+for filename in ("auvylet-firefox-extension.zip", "auvylet-firefox-extension.xpi",
+                 "auvylet-chromium-extension.zip", "auvylet-chromium-store.zip"):
+    browser = "firefox" if "firefox" in filename else "chromium"
+    source = Path("Resources/BrowserMedia") / browser
+    manifest = json.loads((source / "manifest.json").read_bytes())
+    if filename.endswith("-store.zip"):
+        del manifest["key"]
+    with ZipFile(dist / filename) as archive:
+        if archive.testzip() or json.loads(archive.read("manifest.json")) != manifest:
+            sys.exit(f"Invalid package or manifest in {filename}")
+        files = {"background.js", "content.js", *manifest["icons"].values()}
+        if sorted(archive.namelist()) != sorted(files | {"manifest.json"}):
+            sys.exit(f"Unexpected file list in {filename}")
+        for name in files:
+            if archive.read(name) != (source / name).read_bytes():
+                sys.exit(f"Stale file in {filename}: {name}")
+PYTHON
+(cd "$DIST" && shasum -a 256 -c auvylet-chromium-store.zip.sha256)

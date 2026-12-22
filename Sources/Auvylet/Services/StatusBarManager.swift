@@ -13,7 +13,7 @@ public final class StatusBarManager: NSObject, ObservableObject {
             switch selectedTab {
             case .clipboard: NotchController.shared.selectedTab = .clipboard
             case .battery: NotchController.shared.selectedTab = .battery
-            case .speedMeter: NotchController.shared.open(.home, keyboard: true)
+            case .speedMeter: NotchController.shared.open(.network, keyboard: true)
             case .caffeine: NotchController.shared.selectedTab = .caffeine
             }
         }
@@ -38,7 +38,7 @@ public final class StatusBarManager: NSObject, ObservableObject {
         observeSpeedUpdates()
     }
 
-    @objc private func openNetwork() { NotchController.shared.open(.home, keyboard: true) }
+    @objc private func openNetwork() { NotchController.shared.open(.network, keyboard: true) }
     public func showPopover() { NotchController.shared.open(.clipboard, keyboard: true) }
     public func closePopover() { NotchController.shared.close() }
 

@@ -54,9 +54,9 @@ final class DatabasePerformanceTests {
 
         // 5. Copy same text with leading/trailing whitespace & newlines (e.g. browser selection)
         let thirdItem = try dbManager.recordClip(content: "\n\n\(content)  \n")
-        #expect((thirdItem.id) == (firstItem.id), Comment(rawValue: "Upsert should deduplicate whitespace/newline variations"))
-        #expect((thirdItem.copyCount) == (3))
-        #expect((try dbManager.queryClips(searchQuery: "", limit: 100).count) == (1))
+        #expect(thirdItem.id != firstItem.id)
+        #expect(thirdItem.copyCount == 1)
+        #expect(try dbManager.queryClips().count == 2)
     }
 
     // MARK: - Test 2: Native SQLite Prune Trigger
@@ -226,11 +226,9 @@ final class DatabasePerformanceTests {
 
         // Insert old unpinned clip (10 days old) while retention is 0
         let tenDaysAgo = Calendar.current.date(byAdding: .day, value: -10, to: Date())!
+        let old = try dbManager.recordClip(content: "Old clip")
         try dbManager.dbWriter.write { db in
-            try db.execute(
-                sql: "INSERT INTO clip_items (content, contentHash, charCount, lineCount, isPinned, createdAt, updatedAt) VALUES (?, ?, ?, ?, 0, ?, ?);",
-                arguments: ["Old clip", "oldhash123", 8, 1, tenDaysAgo, tenDaysAgo]
-            )
+            try db.execute(sql: "UPDATE clip_items SET updatedAt = ? WHERE id = ?", arguments: [tenDaysAgo, old.id])
         }
 
         // 1. Verify all 3 exist initially
@@ -254,8 +252,8 @@ final class DatabasePerformanceTests {
         // 3. Test that inserting an old clip while retentionDays=7 is immediately pruned by SQLite trigger
         try dbManager.dbWriter.write { db in
             try db.execute(
-                sql: "INSERT INTO clip_items (content, contentHash, charCount, lineCount, isPinned, createdAt, updatedAt) VALUES (?, ?, ?, ?, 0, ?, ?);",
-                arguments: ["Another old clip", "oldhash456", 16, 1, tenDaysAgo, tenDaysAgo]
+                sql: "INSERT INTO clip_items (content, contentHash, previewText, charCount, lineCount, isPinned, createdAt, updatedAt) SELECT content, ?, previewText, charCount, lineCount, 0, ?, ? FROM clip_items WHERE id = ?;",
+                arguments: ["oldhash456", tenDaysAgo, tenDaysAgo, freshClip.id]
             )
         }
         clips = try dbManager.queryClips(searchQuery: "", limit: 100)

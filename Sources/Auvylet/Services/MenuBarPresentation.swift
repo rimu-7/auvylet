@@ -13,7 +13,7 @@ enum MenuBarPresentation {
 
     /// Icon preferences do not enable or disable the underlying modules.
     static func isVisible(_ tab: FluxBarTab, settings: AppSettings, caffeineActive: Bool) -> Bool {
-        settings.showInMenuBar && tab == .speedMeter && settings.showNetworkModule
+        tab == .speedMeter && settings.networkMeterVisible
     }
 
     // A non-template palette image keeps the active indicator orange in either menu bar appearance.

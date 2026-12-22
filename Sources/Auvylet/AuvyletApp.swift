@@ -46,11 +46,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         #endif
 
+        let openControlCenter = CommandLine.arguments.contains("--control-center")
         // Only one FluxBar at a time (e.g. login item + manual launch).
         if let bundleID = Bundle.main.bundleIdentifier {
             let me = NSRunningApplication.current
             if NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).contains(where: { $0 != me }) {
-                _ = try? AppCommandBridge.send("open")
+                _ = try? AppCommandBridge.send(openControlCenter ? "control-center" : "open")
                 NSApp.terminate(nil)
                 return
             }
@@ -87,9 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         setupCommands()
-        if CommandLine.arguments.contains("--control-center") {
-            NotchController.shared.open(.home, keyboard: true)
-        }
+        if openControlCenter { openAdvancedSettings() }
 
         #if DEBUG
         if let index = CommandLine.arguments.firstIndex(of: "--snapshot-dir"), CommandLine.arguments.indices.contains(index + 1) {
@@ -127,6 +126,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let appMenu = NSMenu(); appItem.submenu = appMenu
         let show = NSMenuItem(title: "Open Auvylet", action: #selector(openNotch), keyEquivalent: "0")
         show.target = self; appMenu.addItem(show)
+        let settings = NSMenuItem(title: "Settings…", action: #selector(openAdvancedSettings), keyEquivalent: ",")
+        settings.target = self
+        appMenu.addItem(settings)
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quit Auvylet", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let editItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: ""); menu.addItem(editItem)
@@ -143,6 +145,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     @objc private func openNotch() { NotchController.shared.open(.home, keyboard: true) }
 
+    @objc private func openAdvancedSettings() {
+        ControlCenterController.shared.show(section: .modules)
+    }
+
     private func setupCommands() {
         let center = DistributedNotificationCenter.default()
         commandObservers.append(center.addObserver(forName: AppCommandBridge.request, object: nil, queue: .main) { [weak self] notification in
@@ -157,23 +163,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 else {
                     switch action {
                     case "open", "ui": NotchController.shared.open(.home, keyboard: true); result = "Opened Auvylet in the notch."
+                    case "control-center":
+                        self.openAdvancedSettings()
+                        result = "Opened Auvylet Control Center."
                     case "menubar":
                         if value == "show" || value == "hide" {
                             var settings = ClipBarViewModel.shared.settings
-                            settings.showInMenuBar = value == "show"
+                            settings.networkMeterVisible = value == "show"
                             ClipBarViewModel.shared.updateSettings(settings)
                         }
-                        result = ClipBarViewModel.shared.settings.showInMenuBar ? "shown" : "hidden"
-                        if value == "show" || value == "hide" { failed = ClipBarViewModel.shared.settings.showInMenuBar != (value == "show") }
+                        result = ClipBarViewModel.shared.settings.networkMeterVisible ? "shown" : "hidden"
+                        if value == "show" || value == "hide" { failed = ClipBarViewModel.shared.settings.networkMeterVisible != (value == "show") }
                     case "network":
                         if value == "enable" || value == "disable" {
                             var settings = ClipBarViewModel.shared.settings
                             settings.isSpeedMeterEnabled = value == "enable"
-                            if value == "enable" { settings.showInMenuBar = true; settings.showNetworkModule = true }
+                            if value == "enable" { settings.networkMeterVisible = true }
                             ClipBarViewModel.shared.updateSettings(settings)
-                            failed = ClipBarViewModel.shared.settings.isSpeedMeterEnabled != (value == "enable")
+                            let saved = ClipBarViewModel.shared.settings
+                            failed = saved.isSpeedMeterEnabled != settings.isSpeedMeterEnabled
+                                || saved.networkMeterVisible != settings.networkMeterVisible
                             result = failed ? "Could not save network settings."
-                                : (value == "enable" ? "Network speed enabled and shown in the menu bar." : "Network monitoring paused. The menu bar item shows Off.")
+                                : (value == "enable" ? "Network speed enabled and shown in the menu bar." : "Network monitoring paused.")
                         } else {
                             do {
                                 let data = try JSONSerialization.data(withJSONObject: StatusBarManager.shared.networkStatus, options: [.prettyPrinted, .sortedKeys])

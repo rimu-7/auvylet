@@ -67,6 +67,8 @@ struct ControlCenterView: View {
                     switch section {
                     case .overview: FluxDashboard()
                     case .clipboard: PopoverRootView(viewModel: .shared)
+                            .background(Color.black.opacity(scheme == .light ? 0.79 : 0.12))
+                            .environment(\.colorScheme, .dark)
                     case .battery: BatteryControlView()
                     case .caffeine: CaffeineControlView()
                     case .network: NetworkControlView()
@@ -125,7 +127,7 @@ struct ControlCenterView: View {
                 .padding(14)
         }.background {
             if reduceTransparency || contrast == .increased { Color(nsColor: .windowBackgroundColor) }
-            else { VisualEffectView(material: .sidebar, blendingMode: .behindWindow, state: .active) }
+            else { Color.primary.opacity(0.035) }
         }
     }
     private var pageHeader: some View {

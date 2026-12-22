@@ -19,8 +19,13 @@ enum AppInstallation {
               FileManager.default.fileExists(atPath: resources.appendingPathComponent("GRDB_GRDB.bundle").path) else {
             throw CheckError.missingComponent("database resources")
         }
-        guard FileManager.default.fileExists(atPath: resources.appendingPathComponent("BrowserMedia/firefox/manifest.json").path) else {
-            throw CheckError.missingComponent("Firefox media connection")
+        for browser in ["firefox", "chromium"] {
+            for resource in ["manifest.json", "background.js", "content.js"] {
+                let path = "BrowserMedia/\(browser)/\(resource)"
+                guard FileManager.default.fileExists(atPath: resources.appendingPathComponent(path).path) else {
+                    throw CheckError.missingComponent(path)
+                }
+            }
         }
     }
 

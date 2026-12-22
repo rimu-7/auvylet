@@ -6,8 +6,8 @@ import ClipCore
 struct ClipCLI: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "clip",
-        abstract: "ClipSuite fast terminal clipboard manager",
-        version: "1.0.0",
+        abstract: "Auvylet clipboard history",
+        version: FluxBarInfo.version,
         subcommands: [
             ListCommand.self,
             CopyCommand.self,
@@ -42,7 +42,7 @@ struct ListCommand: ParsableCommand {
     var json: Bool = false
 
     func run() throws {
-        let db = DatabaseManager.shared
+        let db = try DatabaseManager.available()
         let query = search ?? ""
         guard (1...10_000).contains(limit) else { throw ValidationError("Limit must be between 1 and 10000.") }
         let clips = try db.listClips(ClipQuery(pinned: pinned, search: query), limit: limit)
@@ -117,7 +117,7 @@ struct CopyCommand: ParsableCommand {
     var id: Bool = false
 
     func run() throws {
-        let db = DatabaseManager.shared
+        let db = try DatabaseManager.available()
         let clip = try resolveClipTarget(target, idOnly: id, db: db)
 
         MainActor.assumeIsolated {
@@ -159,7 +159,7 @@ struct AddCommand: ParsableCommand {
             throw ValidationError("Cannot add empty content.")
         }
 
-        let db = DatabaseManager.shared
+        let db = try DatabaseManager.available()
         let item = try db.recordClip(content: content, sourceAppName: "Terminal (CLI)")
 
         MainActor.assumeIsolated {
@@ -185,7 +185,7 @@ struct PinCommand: ParsableCommand {
     var id: Bool = false
 
     func run() throws {
-        let db = DatabaseManager.shared
+        let db = try DatabaseManager.available()
         let clip = try resolveClipTarget(target, idOnly: id, db: db)
         guard let clipId = clip.id else {
             throw ValidationError("Clip does not have a valid ID.")
@@ -215,7 +215,7 @@ struct DeleteCommand: ParsableCommand {
     var id: Bool = false
 
     func run() throws {
-        let db = DatabaseManager.shared
+        let db = try DatabaseManager.available()
         let clip = try resolveClipTarget(target, idOnly: id, db: db)
         guard let clipId = clip.id else {
             throw ValidationError("Clip does not have a valid ID.")
@@ -244,7 +244,7 @@ struct ClearCommand: ParsableCommand {
     var force: Bool = false
 
     func run() throws {
-        let db = DatabaseManager.shared
+        let db = try DatabaseManager.available()
         if !force {
             let promptMsg = all ? "Are you sure you want to delete ALL clips (including pinned)? (y/N): " : "Are you sure you want to delete all unpinned clips? (y/N): "
             print(promptMsg, terminator: "")
@@ -277,7 +277,7 @@ struct StatsCommand: ParsableCommand {
     var vacuum: Bool = false
 
     func run() throws {
-        let db = DatabaseManager.shared
+        let db = try DatabaseManager.available()
         if vacuum {
             try db.optimizeDatabase()
             print("Optimized SQLite database and reclaimed disk storage.")

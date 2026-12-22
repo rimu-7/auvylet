@@ -77,6 +77,8 @@ Auvylet detects **Spotify**, **Apple Music**, and **VLC** automatically, and fal
 
 ## Features
 
+Open the notch gear and adjust **Background blur** from 0% to 100% in 5% steps. **Reset** restores 75%. The same preference appears under **Advanced settings → Appearance**. Reduce Transparency and Increase Contrast keep the backdrop opaque without changing your saved value. [Preview the glass controls and clipboard](docs/screenshots/workspace-glass-preview.png).
+
 - **Media**: Auto-switches to whichever app or browser tab is actively playing, with thumbnails, seek bar, multi-source pills, and system volume control.
 - **Live Transfers & Progress**: Displays a circular progress ring in the notch wings for browser downloads (`.crdownload`, `.download`, `.part`), Shelf AirDrop transfers, and custom script/app tasks with speed and ETA.
   ```sh
@@ -86,8 +88,8 @@ Auvylet detects **Spotify**, **Apple Music**, and **VLC** automatically, and fal
   scripts/auvylet-progress export "Video export" 42 "420 / 1000 frames" upload
   scripts/auvylet-progress export done
   ```
-- **Clipboard**: Encrypted history for text, rich text, images, and files; Recent/Pinned tabs, type and size filters, bulk selection, and password-manager exclusion.
-- **Notifications**: Local, opt-in Notification Center reader (requires **Full Disk Access** in System Settings > Privacy & Security).
+- **Clipboard** groups pinned and recent clips, searches by prefix, filters by type and size and restores ordered file selections. Clipboard content, rich formats, image data, file paths, previews and source app names are encrypted locally. [See the storage and recovery notes](docs/NOTCH.md#clipboard-storage).
+- **Network** shows live throughput and usage totals. You can hide the menu bar meter while keeping monitoring enabled.
 - **Shelf & Favorites**: Drag files onto the notch, auto-collect recent screenshots, organize into folders, and AirDrop with live transfer progress.
 - **Quick Note & Timer**: Local scratchpad with optional Apple Notes sync, plus named timers and Pomodoro sessions.
 - **Agenda, Battery & Keep Awake**: Calendar events and reminders with meeting join links, native/helper charge limits, and idle display-sleep prevention.
@@ -96,19 +98,21 @@ Auvylet detects **Spotify**, **Apple Music**, and **VLC** automatically, and fal
 
 ## Shortcuts
 
-Enable Accessibility for Auvylet in System Settings to paste directly with `Return`.
-
 | Key | Action |
 | :-- | :-- |
+| `Cmd+,` | Open advanced settings when Auvylet is active |
 | `Cmd+Option+Space` | Toggle notch Clipboard from any app |
-| `Up` / `Down` | Move selection |
-| `Return` | Paste into the previous app |
-| `Cmd+P` | Pin or unpin |
-| `Cmd+Backspace` | Delete selected clip(s) |
-| `Space` | Preview focused clip |
-| `Cmd+A` | Select all matching clips |
-| `Cmd+1` .. `Cmd+9` | Copy one of the first nine clips |
-| `Esc` | Clear selection, or close notch |
+| `Cmd+Left` / `Cmd+Right` | Cycle notch tabs when outside a text editor |
+| `Cmd+1` through `Cmd+6` | Jump to a primary tab outside Clipboard and text editors |
+| `Cmd+1` through `Cmd+9` | Copy the matching numbered recent result in Clipboard |
+| `↑` / `↓` in Clipboard | Move between loaded clips in open sections |
+| `Space` / `Return` | Preview the focused clip or paste it into the previous app |
+| `Cmd+P` | Toggle the focused clip’s pin |
+| `Cmd+A` | Select all matching clips, including pins |
+| `Cmd+Delete` | Delete the focused clip or request deletion of the selection |
+| `Esc` | Exit selection, clear an active search or close the notch |
+
+In search, use ↑ or ↓ to move into the results. Text selection and deletion stay in the editor. Pinned and bulk deletion require confirmation. Click a clip to copy it. Use the disclosure control to preview it, then paste in the destination app with `Cmd+V`.
 
 ---
 
@@ -124,7 +128,7 @@ bash scripts/package-extensions.sh  # package Firefox & Chromium extensions into
 GitHub Actions workflows:
 - `ci.yml`: macOS build, Swift/JS/Python test suites, and universal DMG/ZIP packaging.
 - `extensions.yml`: Browser extension validation, JS tests, and downloadable extension artifacts.
-- `release.yml`: Tagged releases (`v*`) publishing `Auvylet.dmg`, `Auvylet.zip`, and both browser extension packages.
+- `release.yml`: Manual runs build artifacts for review. Version tag pushes publish the verified Mac installers, update archives, browser downloads and SHA-256 checksums.
 
 See [docs/NOTCH.md](docs/NOTCH.md), [docs/NOTCH_INTEGRATIONS.md](docs/NOTCH_INTEGRATIONS.md), [docs/COMMAND_LINE.md](docs/COMMAND_LINE.md), and [CONTRIBUTING.md](CONTRIBUTING.md) for more details.
 

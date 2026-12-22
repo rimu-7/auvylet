@@ -73,7 +73,8 @@ public struct BandwidthUsage: Sendable, Equatable {
     }
 
     public var totalBytes: UInt64 {
-        bytesIn + bytesOut
+        let (total, overflow) = bytesIn.addingReportingOverflow(bytesOut)
+        return overflow ? .max : total
     }
 
     public var formattedDownload: String {

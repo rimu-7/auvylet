@@ -1,8 +1,10 @@
 import AppKit
 import Foundation
+import ImageIO
 
 extension Notification.Name {
     public static let clipSuiteDidRecordClip = Notification.Name("ClipSuiteDidRecordClipNotification")
+    public static let clipSuiteDidRejectClip = Notification.Name("ClipSuiteDidRejectClipNotification")
 }
 
 @MainActor
@@ -18,6 +20,11 @@ public final class PasteboardService: ObservableObject {
     private var lastChangeCount: Int
 
     public var onClipRecorded: (@MainActor (ClipItem) -> Void)?
+    @Published public private(set) var lastCaptureError: String?
+
+    public func clearLastCaptureError() {
+        lastCaptureError = nil
+    }
 
     /// Markers used by password managers (1Password, Bitwarden, Apple Keychain, KeePassXC, etc.)
     nonisolated public static let concealedPasteboardTypes: [NSPasteboard.PasteboardType] = [
@@ -137,9 +144,51 @@ public final class PasteboardService: ObservableObject {
         public let formatType: String
         public let payload: Data?
         public let htmlContent: String?
-        public let fileURL: String?
+        public let fileURLs: [String]
+        public var fileURL: String? { fileURLs.first }
         public let imageData: Data?
+
+        public init(
+            content: String,
+            formatType: String,
+            payload: Data?,
+            htmlContent: String?,
+            fileURLs: [String],
+            imageData: Data?
+        ) {
+            self.content = content
+            self.formatType = formatType
+            self.payload = payload
+            self.htmlContent = htmlContent
+            self.fileURLs = fileURLs
+            self.imageData = imageData
+        }
     }
+
+    public struct RawPasteboardSnapshot: Sendable {
+        public let fileURLs: [String]
+        public let plainText: String?
+        public let htmlContent: String?
+        public let rtfData: Data?
+        public let rawImageData: Data?
+        public let rawImageType: NSPasteboard.PasteboardType?
+        public let hasRTF: Bool
+        public let hasHTML: Bool
+        public let hasExplicitRaster: Bool
+    }
+
+    public enum CaptureOutcome: Sendable {
+        case accepted(ExtractedPayload)
+        case empty
+        case rejected(String)
+    }
+
+    /// Safety ceiling against decompression bombs when decoding raster images off the main actor.
+    nonisolated public static let maxDecodedImagePixelDimension: Int = 16_384
+
+    // Bound the decoded bitmap as well as each axis. This allows an 8K frame.
+    nonisolated static let maxImagePixels = 40_000_000
+    nonisolated static let maxDecoderInputBytes = 128 * 1024 * 1024
 
     private static let extraImageTypes: [NSPasteboard.PasteboardType] = [
         .png,
@@ -161,8 +210,8 @@ public final class PasteboardService: ObservableObject {
         guard !types.isEmpty else { return }
         lastChangeCount = currentChangeCount
 
-        let settings = (try? dbManager.fetchSettings()) ?? .default
-        guard !settings.isPaused, settings.isClipboardEnabled else { return }
+        guard dbManager.startupError == nil, let settings = try? dbManager.fetchSettings(),
+              !settings.isPaused, settings.isClipboardEnabled else { return }
 
         let frontApp = NSWorkspace.shared.frontmostApplication
         let ignored = Set(settings.ignoredBundleIDs.split(whereSeparator: { $0 == "," || $0.isWhitespace }).map(String.init))
@@ -171,48 +220,135 @@ public final class PasteboardService: ObservableObject {
         // Never record passwords or one-time codes from password managers.
         if settings.ignoreConcealed && Self.containsConcealedType(pasteboard: pasteboard) { return }
 
-        guard let extracted = Self.extractPayload(from: pasteboard, types: types) else {
+        // Only snapshot raw bytes on the main actor; heavy RTF parsing, image decoding,
+        // PNG normalization, and thumbnail generation run off the main actor.
+        guard let snapshot = Self.snapshotPasteboard(pasteboard, types: types),
+              pasteboard.changeCount == currentChangeCount else {
             return
         }
 
+        let maxBytes: Int64 = settings.maxClipMegabytes > 0
+            ? min(Int64.max / 1_000_000, Int64(settings.maxClipMegabytes)) * 1_000_000
+            : 0
         let sourceID = frontApp?.bundleIdentifier
         let sourceName = frontApp?.localizedName
         let db = dbManager
         isCaptureInFlight = true
         captureQueue.async { [weak self] in
             defer { Task { @MainActor [weak self] in self?.isCaptureInFlight = false } }
-            do {
-                let thumbnail = extracted.imageData.flatMap { ThumbnailService.generateAndSaveThumbnail(from: $0, maxPixelSize: 80) }
-                let saved = try db.recordClip(content: extracted.content, sourceAppBundleId: sourceID, sourceAppName: sourceName,
-                                             formatType: extracted.formatType, rtfData: extracted.payload, htmlContent: extracted.htmlContent,
-                                             fileURL: extracted.fileURL, thumbnailFilename: thumbnail)
+            switch Self.processSnapshot(snapshot, maxBytes: maxBytes) {
+            case .empty:
+                return
+            case .rejected(let reason):
                 Task { @MainActor [weak self] in
-                    self?.onClipRecorded?(saved)
-                    NotificationCenter.default.post(name: .clipSuiteDidRecordClip, object: saved)
+                    self?.lastCaptureError = reason
+                    NotificationCenter.default.post(name: .clipSuiteDidRejectClip, object: reason)
                 }
-            } catch {
-                // Do not include clipboard payloads in diagnostics.
-                NSLog("Auvylet could not save clipboard history: %@", error.localizedDescription)
+                return
+            case .accepted(let extracted):
+                do {
+                    let thumbnail = db.ownsMediaFolders ? extracted.imageData.flatMap {
+                        ThumbnailService.generateAndSaveThumbnail(from: $0, maxPixelSize: 80)
+                    } : nil
+                    let saved = try db.recordClip(
+                        content: extracted.content,
+                        sourceAppBundleId: sourceID,
+                        sourceAppName: sourceName,
+                        formatType: extracted.formatType,
+                        rtfData: extracted.payload,
+                        htmlContent: extracted.htmlContent,
+                        fileURLs: extracted.fileURLs,
+                        thumbnailFilename: thumbnail
+                    )
+                    Task { @MainActor [weak self] in
+                        self?.lastCaptureError = nil
+                        self?.onClipRecorded?(saved)
+                        NotificationCenter.default.post(name: .clipSuiteDidRecordClip, object: saved)
+                    }
+                } catch {
+                    // Do not include clipboard payloads in diagnostics.
+                    NSLog("Auvylet could not save clipboard history: %@", error.localizedDescription)
+                }
             }
         }
     }
 
-    public static func extractPayload(from pasteboard: NSPasteboard, types: Set<NSPasteboard.PasteboardType>? = nil) -> ExtractedPayload? {
+    public static func snapshotPasteboard(_ pasteboard: NSPasteboard, types: Set<NSPasteboard.PasteboardType>? = nil) -> RawPasteboardSnapshot? {
         let types = types ?? Set(pasteboard.types ?? [])
         guard !types.isEmpty else { return nil }
 
         // 1. Files copied in Finder (file URLs only: a web link is text, not a file).
-        var fileURLString: String?
+        var fileURLs: [String] = []
         if types.contains(.fileURL),
-           let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
-           let first = urls.first {
-            fileURLString = first.absoluteString
+           let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] {
+            fileURLs = urls.filter(\.isFileURL).map(\.absoluteString)
         }
 
-        var contentString = pasteboard.string(forType: .string)
+        let plainText = pasteboard.string(forType: .string)
             ?? pasteboard.string(forType: utf8PlainTextType)
             ?? pasteboard.string(forType: .URL)
-        var rtfData: Data? = types.contains(.rtf) ? pasteboard.data(forType: .rtf) : nil
+        let hasText = !(plainText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let hasRTF = types.contains(.rtf)
+        let hasHTML = types.contains(.html)
+        let hasExplicitRaster = extraImageTypes.contains(where: { types.contains($0) })
+
+        var rtfData: Data?
+        var htmlContent: String?
+        var rawImageData: Data?
+        var rawImageType: NSPasteboard.PasteboardType?
+
+        if fileURLs.isEmpty {
+            let preferImage = !hasText || ((hasExplicitRaster || hasHTML) && !hasRTF)
+            if preferImage {
+                if let result = readRawImageData(from: pasteboard, types: types) {
+                    rawImageData = result.data
+                    rawImageType = result.type
+                }
+            }
+            if rawImageData == nil {
+                if hasRTF { rtfData = pasteboard.data(forType: .rtf) }
+                if hasHTML && hasText { htmlContent = pasteboard.string(forType: .html) }
+            }
+        }
+
+        return RawPasteboardSnapshot(
+            fileURLs: fileURLs,
+            plainText: plainText,
+            htmlContent: htmlContent,
+            rtfData: rtfData,
+            rawImageData: rawImageData,
+            rawImageType: rawImageType,
+            hasRTF: hasRTF,
+            hasHTML: hasHTML,
+            hasExplicitRaster: hasExplicitRaster
+        )
+    }
+
+    nonisolated public static func processSnapshot(_ snapshot: RawPasteboardSnapshot, maxBytes: Int64 = 0) -> CaptureOutcome {
+        // Count representations together. Finder copies store references, not file contents.
+        let limitMessage = "Skipped this copy because it exceeds your \(maxBytes / 1_000_000) MB clip limit."
+        func exceedsLimit(_ sizes: [Int]) -> Bool {
+            guard maxBytes > 0 else { return false }
+            var remaining = maxBytes
+            for size in sizes {
+                if Int64(size) > remaining { return true }
+                remaining -= Int64(size)
+            }
+            return false
+        }
+        if let raw = snapshot.rawImageData {
+            guard !exceedsLimit([raw.count]) else { return .rejected(limitMessage) }
+        } else if exceedsLimit([snapshot.plainText?.utf8.count ?? 0, snapshot.rtfData?.count ?? 0,
+                                snapshot.htmlContent?.utf8.count ?? 0]) {
+            return .rejected(limitMessage)
+        }
+        if (snapshot.rawImageData?.count ?? 0) > maxDecoderInputBytes ||
+            (snapshot.rtfData?.count ?? 0) > maxDecoderInputBytes {
+            return .rejected("Skipped this copy because it is too large to decode safely.")
+        }
+
+        var contentString = snapshot.plainText
+        var rtfData = snapshot.rtfData
         if (contentString?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true),
            let rtf = rtfData,
            let attributed = NSAttributedString(rtf: rtf, documentAttributes: nil),
@@ -221,60 +357,86 @@ public final class PasteboardService: ObservableObject {
         }
 
         let hasText = !(contentString?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-        var htmlString: String?
+        var htmlString = snapshot.htmlContent
         var imageData: Data?
 
-        if fileURLString == nil {
-            let hasExplicitRaster = extraImageTypes.contains(where: { types.contains($0) })
-            let preferImage = !hasText || ((hasExplicitRaster || types.contains(.html)) && !types.contains(.rtf))
-
-            if preferImage {
-                imageData = readImageData(from: pasteboard, types: types)
+        if snapshot.fileURLs.isEmpty, let rawImg = snapshot.rawImageData {
+            guard hasSafeImageDimensions(rawImg), let normalized = normalizeToPNG(rawImg) else {
+                return .rejected("Skipped an unreadable image or one larger than 40 megapixels or 16,384 pixels per side.")
             }
-
-            if imageData == nil && hasText {
-                if types.contains(.html) { htmlString = pasteboard.string(forType: .html) }
-            } else if let img = imageData {
-                rtfData = nil
-                contentString = "Image (\(ByteCountFormatter.string(fromByteCount: Int64(img.count), countStyle: .file)))"
-            }
+            guard !exceedsLimit([normalized.count]) else { return .rejected(limitMessage) }
+            imageData = normalized
+            rtfData = nil
+            htmlString = nil
+            contentString = "Image (\(ByteCountFormatter.string(fromByteCount: Int64(normalized.count), countStyle: .file)))"
         }
 
-        if !hasText, let fileURL = fileURLString {
-            contentString = URL(string: fileURL)?.lastPathComponent ?? fileURL
+        if !hasText, let firstURL = snapshot.fileURLs.first {
+            let firstName = URL(string: firstURL)?.lastPathComponent ?? firstURL
+            if snapshot.fileURLs.count > 1 {
+                contentString = "\(firstName) (+\(snapshot.fileURLs.count - 1) more)"
+            } else {
+                contentString = firstName
+            }
         }
 
         guard let string = contentString, !string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return nil
+            return .empty
         }
 
-        let formatType = ClipType.classify(string, supplied: imageData == nil ? "text" : "image", fileURL: fileURLString).rawValue
-        return ExtractedPayload(
+        if imageData == nil, snapshot.fileURLs.isEmpty,
+           exceedsLimit([string.utf8.count, rtfData?.count ?? 0, htmlString?.utf8.count ?? 0]) {
+            return .rejected(limitMessage)
+        }
+        let formatType = ClipType.classify(string, supplied: imageData == nil ? "text" : "image", fileURL: snapshot.fileURLs.first).rawValue
+        return .accepted(ExtractedPayload(
             content: string,
             formatType: formatType,
             payload: imageData ?? rtfData,
             htmlContent: htmlString,
-            fileURL: fileURLString,
+            fileURLs: snapshot.fileURLs,
             imageData: imageData
-        )
+        ))
     }
 
-    private static func readImageData(from pasteboard: NSPasteboard, types: Set<NSPasteboard.PasteboardType>) -> Data? {
-        if types.contains(.png), let data = pasteboard.data(forType: .png), !data.isEmpty {
-            return data
-        }
-        for imageType in extraImageTypes where imageType != .png && types.contains(imageType) {
-            if let data = pasteboard.data(forType: imageType), !data.isEmpty {
-                return normalizeToPNG(data) ?? data
-            }
-        }
-        if types.contains(.tiff), let data = pasteboard.data(forType: .tiff), !data.isEmpty {
-            return normalizeToPNG(data) ?? data
+    public static func extractPayload(from pasteboard: NSPasteboard, types: Set<NSPasteboard.PasteboardType>? = nil) -> ExtractedPayload? {
+        guard let snapshot = snapshotPasteboard(pasteboard, types: types) else { return nil }
+        if case .accepted(let payload) = processSnapshot(snapshot) {
+            return payload
         }
         return nil
     }
 
-    private static func normalizeToPNG(_ data: Data) -> Data? {
+    private static func readRawImageData(from pasteboard: NSPasteboard, types: Set<NSPasteboard.PasteboardType>) -> (data: Data, type: NSPasteboard.PasteboardType)? {
+        if types.contains(.png), let data = pasteboard.data(forType: .png), !data.isEmpty {
+            return (data, .png)
+        }
+        for imageType in extraImageTypes where imageType != .png && types.contains(imageType) {
+            if let data = pasteboard.data(forType: imageType), !data.isEmpty {
+                return (data, imageType)
+            }
+        }
+        if types.contains(.tiff), let data = pasteboard.data(forType: .tiff), !data.isEmpty {
+            return (data, .tiff)
+        }
+        return nil
+    }
+
+    nonisolated static func acceptsDimensions(width: Int, height: Int) -> Bool {
+        (1...maxDecodedImagePixelDimension).contains(width) &&
+        (1...maxDecodedImagePixelDimension).contains(height) && width <= maxImagePixels / height
+    }
+
+    nonisolated private static func hasSafeImageDimensions(_ data: Data) -> Bool {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              CGImageSourceGetCount(source) > 0,
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? Int,
+              let height = props[kCGImagePropertyPixelHeight] as? Int else { return false }
+        return acceptsDimensions(width: width, height: height)
+    }
+
+    nonisolated private static func normalizeToPNG(_ data: Data) -> Data? {
         if data.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return data }
         guard let rep = NSBitmapImageRep(data: data) else { return nil }
         return rep.representation(using: .png, properties: [:])
@@ -291,8 +453,9 @@ public final class PasteboardService: ObservableObject {
             let isPNG = image.starts(with: [0x89, 0x50, 0x4E, 0x47])
             pasteboard.setData(image, forType: isPNG ? .png : .tiff)
         } else {
-            if let fileStr = item.fileURL, let url = URL(string: fileStr), url.isFileURL {
-                pasteboard.writeObjects([url as NSURL])
+            let urls = item.fileURLs.compactMap { URL(string: $0) }.filter(\.isFileURL)
+            if !urls.isEmpty {
+                pasteboard.writeObjects(urls as [NSURL])
             }
             pasteboard.setString(item.content, forType: .string)
             if let rtf = payload {

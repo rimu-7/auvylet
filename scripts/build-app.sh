@@ -32,7 +32,7 @@ say() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 
 # ---------------------------------------------------------------- build
 say "Building Auvylet $VERSION ($BUILD_NUMBER)"
-SWIFT_FLAGS=(-c release -Xswiftc -Osize)
+SWIFT_FLAGS=(-c release -Xswiftc -Osize --force-resolved-versions)
 if [ "${UNIVERSAL:-0}" = "1" ]; then
   SWIFT_FLAGS+=(--arch arm64 --arch x86_64)
 fi
@@ -128,6 +128,7 @@ if [ "$IDENTITY" != "-" ] && [ -n "${NOTARY_PROFILE:-}" ]; then
   say "Notarizing app"
   xcrun notarytool submit "$DIST/Auvylet.zip" --keychain-profile "$NOTARY_PROFILE" --wait
   xcrun stapler staple "$APP"
+  xcrun stapler validate "$APP"
   rm -f "$DIST/Auvylet.zip"
   ditto -c -k --sequesterRsrc --keepParent "$APP" "$DIST/Auvylet.zip"
 fi
@@ -147,6 +148,7 @@ if [ "$IDENTITY" != "-" ]; then
     say "Notarizing dmg"
     xcrun notarytool submit "$DIST/Auvylet.dmg" --keychain-profile "$NOTARY_PROFILE" --wait
     xcrun stapler staple "$DIST/Auvylet.dmg"
+    xcrun stapler validate "$DIST/Auvylet.dmg"
   fi
 fi
 
@@ -166,6 +168,7 @@ if [ "$IDENTITY" != "-" ]; then
   if [ -n "${NOTARY_PROFILE:-}" ]; then
     xcrun notarytool submit "$DIST/FluxBar.dmg" --keychain-profile "$NOTARY_PROFILE" --wait
     xcrun stapler staple "$DIST/FluxBar.dmg"
+    xcrun stapler validate "$DIST/FluxBar.dmg"
   fi
 fi
 

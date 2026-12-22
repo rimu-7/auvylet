@@ -55,25 +55,47 @@ public enum ThumbnailService {
         }
     }
 
-    /// Downsamples image and saves to NotchKit/Thumbnails, returning filename e.g. `<hash>.png`
-    public static func generateAndSaveThumbnail(from data: Data, maxPixelSize: Int = 80) -> String? {
-        guard let thumbData = createDownsampledThumbnailData(from: data, maxPixelSize: maxPixelSize) else {
-            return nil
-        }
-        let hash = SHA256.hash(data: thumbData).map { String(format: "%02x", $0) }.joined()
-        let filename = "\(hash).png"
-        let fileURL = thumbnailsDirectoryURL.appendingPathComponent(filename)
+    private static let header = Data("FCT1".utf8)
 
-        if !FileManager.default.fileExists(atPath: fileURL.path) {
-            try? thumbData.write(to: fileURL, options: .atomic)
+    static func protectLegacyFiles(in directory: URL, using encryption: ClipEncryptionManager) throws {
+        for url in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        where url.pathExtension == "png" {
+            let hash = url.deletingPathExtension().lastPathComponent
+            guard hash.count == 64, hash.allSatisfy(\.isHexDigit) else { continue }
+            let bytes = try Data(contentsOf: url)
+            if bytes.starts(with: header) { continue }
+            guard ClipBlobManager.computeHash(data: bytes) == hash else {
+                throw DatabaseError(message: "A clipboard thumbnail could not be verified.")
+            }
+            try save(bytes, to: url, using: encryption)
         }
-        return filename
     }
 
-    /// Loads downsampled thumbnail from disk on-demand with minimal memory footprint
+    private static func save(_ data: Data, to url: URL, using encryption: ClipEncryptionManager) throws {
+        let encrypted = try encryption.encrypt(data: data)
+        try (header + encrypted).write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
+    public static func generateAndSaveThumbnail(from data: Data, maxPixelSize: Int = 80) -> String? {
+        guard let thumb = createDownsampledThumbnailData(from: data, maxPixelSize: maxPixelSize) else { return nil }
+        let filename = ClipBlobManager.computeHash(data: thumb) + ".png"
+        let url = thumbnailsDirectoryURL.appendingPathComponent(filename)
+        do {
+            try save(thumb, to: url, using: .shared)
+            return filename
+        } catch { return nil }
+    }
+
+    static func read(_ url: URL, using encryption: ClipEncryptionManager) throws -> Data {
+        let bytes = try Data(contentsOf: url)
+        guard bytes.starts(with: header) else { throw ClipEncryptionManager.EncryptionError.decryptionFailed }
+        return try encryption.decrypt(data: bytes.dropFirst(header.count))
+    }
+
     public static func loadThumbnail(filename: String) -> NSImage? {
-        let fileURL = thumbnailsDirectoryURL.appendingPathComponent(filename)
-        guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
-        return NSImage(contentsOf: fileURL)
+        guard filename == (filename as NSString).lastPathComponent,
+              let data = try? read(thumbnailsDirectoryURL.appendingPathComponent(filename), using: .shared) else { return nil }
+        return NSImage(data: data)
     }
 }

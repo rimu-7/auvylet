@@ -31,8 +31,11 @@ final class GlobalShortcut {
             hotKey = nil; registered = nil
             return nil
         }
+        guard let keyCode = UInt32(exactly: key.0), let modifiers = UInt32(exactly: key.1) else {
+            return "Choose another keyboard shortcut."
+        }
         var next: EventHotKeyRef?
-        let result = RegisterEventHotKey(UInt32(key.0), UInt32(key.1), EventHotKeyID(signature: 0x464C5558, id: 1), GetApplicationEventTarget(), 0, &next)
+        let result = RegisterEventHotKey(keyCode, modifiers, EventHotKeyID(signature: 0x464C5558, id: 1), GetApplicationEventTarget(), 0, &next)
         guard result == noErr else { return "This shortcut is already in use. Record a different combination (macOS error \(result))." }
         if let hotKey { UnregisterEventHotKey(hotKey) }
         hotKey = next

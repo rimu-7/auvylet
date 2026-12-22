@@ -5,12 +5,14 @@ on:
     branches: [main]
     paths:
       - "Resources/BrowserMedia/**"
+      - "setup/chromium/extension/**"
       - "Tests/BrowserAddonTests/**"
       - "scripts/package-extensions.sh"
       - ".github/workflows/extensions.yml"
   pull_request:
     paths:
       - "Resources/BrowserMedia/**"
+      - "setup/chromium/extension/**"
       - "Tests/BrowserAddonTests/**"
       - "scripts/package-extensions.sh"
       - ".github/workflows/extensions.yml"
@@ -42,5 +44,7 @@ jobs:
             dist/auvylet-firefox-extension.xpi.sha256
             dist/auvylet-chromium-extension.zip
             dist/auvylet-chromium-extension.zip.sha256
+            dist/auvylet-chromium-store.zip
+            dist/auvylet-chromium-store.zip.sha256
           if-no-files-found: error
           retention-days: 30
